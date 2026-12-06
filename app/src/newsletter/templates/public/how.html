@@ -1,0 +1,85 @@
+{% extends "public/base.html" %}
+
+{% block body %}
+  <article class="wrap prose">
+    <p class="eyebrow">How it is made</p>
+    <h1>Agents do the work. A human makes the call.</h1>
+    <p class="lead">
+      The pipeline is deliberately small: one model in every role, code checks
+      between the steps, and a person on the send button. This page lists what
+      happens in order.
+    </p>
+
+    <ol class="step-list">
+      <li>
+        <strong>Collect</strong>
+        Every two hours the collector reads the configured RSS and Atom feeds
+        and stores new items in PostgreSQL. A failed feed is logged and skipped;
+        it does not stop the others.
+      </li>
+      <li>
+        <strong>Pick</strong>
+        At 05:30 Asia/Kolkata the model receives recent candidates and returns
+        three or four item IDs. Stories already used in the last 14 days are
+        removed before the model sees the list.
+      </li>
+      <li>
+        <strong>Research</strong>
+        Each chosen source is fetched with a browser-like user agent. The
+        response status, final URL, SHA-256 of the content, and an excerpt are
+        written to the opened-pages log.
+      </li>
+      <li>
+        <strong>Write</strong>
+        The model receives only the candidate metadata and the research
+        excerpts. It returns the issue JSON: subject, preheader, intro, and 3–4
+        stories with a body, “Why it matters”, “What to try”, and a source.
+      </li>
+      <li>
+        <strong>Critique</strong>
+        A second model pass reviews the draft against the reader rules. If it
+        asks for fixes, the writer gets one rewrite attempt with those notes.
+      </li>
+      <li>
+        <strong>Check</strong>
+        Code checks the schema and length limits, banned words and first person,
+        emoji, unsourced claims, provenance against the opened-pages log, and
+        live links. A draft that fails cannot reach the review page.
+      </li>
+      <li>
+        <strong>Human review</strong>
+        {{ owner_name }} opens the review page, edits the draft, previews the
+        email, and either approves or discards it. Approval writes a row to the
+        approvals table. That row is required by the send path.
+      </li>
+      <li>
+        <strong>Send and publish</strong>
+        At 08:00 the approved live issue is sent through listmonk to confirmed
+        subscribers. Once it is marked sent, it appears on the home page, the
+        archive, the issue page, RSS, the JSON feed, and the sitemap.
+      </li>
+    </ol>
+
+    <h2>What can stop a draft</h2>
+    <ul>
+      <li>A missing field, a wrong length, or the wrong number of stories.</li>
+      <li>A source URL that was not opened during research.</li>
+      <li>A link that does not load when the final check runs.</li>
+      <li>A banned word, first person, emoji, or a term the reader already knows being explained.</li>
+      <li>No approval row before the send window.</li>
+    </ul>
+
+    <h2>What is deliberately not built</h2>
+    <p>
+      No automatic sending, no paid tiers, no advertising, no comments, and no
+      multiple newsletters. The archive only shows live issues that were
+      actually sent; practice drafts never become public.
+    </p>
+
+    <p>
+      Agents can read the archive and create drafts through the
+      <a href="/llms.txt">MCP endpoint</a>. They cannot send email. Sending
+      still requires the owner's approval in the review page.
+    </p>
+  </article>
+{% endblock %}

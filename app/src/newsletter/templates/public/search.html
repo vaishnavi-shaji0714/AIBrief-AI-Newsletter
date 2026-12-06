@@ -1,0 +1,41 @@
+{% extends "public/base.html" %}
+
+{% block body %}
+  <section class="wrap page-head">
+    <p class="eyebrow">Search</p>
+    <h1>Find an issue.</h1>
+    <p class="lede">Search published issues by subject, preheader, intro, story text, or source title.</p>
+    <form class="search-form" action="/search" method="get" role="search">
+      <input type="search" name="q" value="{{ query }}" placeholder="Try “agent”, “inference”, or a company name" aria-label="Search issues" maxlength="120" autofocus>
+      <button type="submit">Search</button>
+    </form>
+    {% if query %}
+      <p class="search-summary">
+        {% if total %}
+          {{ total }} result{% if total != 1 %}s{% endif %} for “{{ query }}”.
+        {% else %}
+          No published issues match “{{ query }}”.
+        {% endif %}
+      </p>
+    {% endif %}
+  </section>
+
+  {% if query %}
+    <section class="wrap section">
+      <div class="archive-grid">
+        {% for issue in results %}
+          <a class="archive-card" href="/archive/{{ issue.issue_date }}">
+            <p class="meta">{{ format_date(issue.issue_date) }}</p>
+            <h2>{{ issue.subject }}</h2>
+            <p>{{ issue.preheader }}</p>
+            <span class="read-link">{{ issue.stories|length }} stories · Read →</span>
+          </a>
+        {% else %}
+          <div class="empty-card">
+            <p>No issues match that search. Try a shorter word, or browse the <a href="/archive">archive</a>.</p>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+  {% endif %}
+{% endblock %}

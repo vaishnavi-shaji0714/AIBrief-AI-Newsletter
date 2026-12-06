@@ -1,0 +1,11 @@
+# Local preview only. Publishes the review app on loopback so you can use it
+# without a domain or TLS. Do not use this file on the production server.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml \
+#     up -d db listmonk app
+#
+# Then open http://localhost:8000/review and http://localhost:9000 (listmonk).
+services:
+  app:
+    ports:
+      - "127.0.0.1:8000:8000"

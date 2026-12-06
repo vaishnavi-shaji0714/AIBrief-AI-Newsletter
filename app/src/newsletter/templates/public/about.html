@@ -1,0 +1,53 @@
+{% extends "public/base.html" %}
+
+{% block body %}
+  <article class="wrap prose">
+    <p class="eyebrow">About</p>
+    <h1>A daily brief for people who build software.</h1>
+    <p class="lead">
+      The AI Brief for Developers is one email a day about what changed in AI,
+      why it matters for the code you write, and what to try next.
+    </p>
+
+    <h2>What arrives</h2>
+    <p>
+      Three or four stories. Each one has a short body, a “Why it matters”
+      section, a “What to try” section, and a link to the original source. The
+      whole issue is written to take about four minutes to read.
+    </p>
+
+    <h2>Who it is for</h2>
+    <p>
+      Software developers who already know what an LLM, an API, a token, and a
+      context window are. The brief does not explain those terms. It reports
+      what changed and what to do about it.
+    </p>
+
+    <h2>How often</h2>
+    <p>
+      One issue per day, Monday to Sunday, at 08:00 Asia/Kolkata. There is no
+      paid tier, no advertising, and no sponsored story.
+    </p>
+
+    <h2>Who makes it</h2>
+    <p>
+      Written by {{ owner_name }} with agents for collection, research, and
+      drafting. Every draft is read and approved by a human before it is sent.
+      The <a href="/how">How it is made</a> page lists the exact steps and the
+      checks that can stop a draft.
+    </p>
+
+    <h2>Subscribe</h2>
+    <p>
+      Sign-up uses double opt-in: you submit your address, then confirm it from
+      the email that follows. Every issue includes a one-click unsubscribe
+      link. Read the <a href="/privacy">privacy policy</a> for what is stored.
+    </p>
+
+    <h2>Contact</h2>
+    <p>
+      Email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> for
+      corrections, data requests, or anything else.
+    </p>
+  </article>
+{% endblock %}

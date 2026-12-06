@@ -1,0 +1,52 @@
+{% extends "public/base.html" %}
+
+{% block body %}
+  <section class="wrap page-head">
+    <p class="eyebrow">Archive</p>
+    <h1>Every issue.</h1>
+    <p class="lede">
+      {% if total %}
+        {{ total }} issue{% if total != 1 %}s{% endif %}, newest first. Subscribe once and each new issue arrives by email.
+      {% else %}
+        The first issue is being written now. Subscribe and it will arrive as soon as it is approved.
+      {% endif %}
+    </p>
+    <form class="search-form" action="/search" method="get" role="search">
+      <input type="search" name="q" placeholder="Search issues, stories, and sources" aria-label="Search issues" maxlength="120">
+      <button type="submit">Search</button>
+    </form>
+  </section>
+
+  <section class="wrap section">
+    <div class="archive-grid">
+      {% for issue in issues %}
+        <a class="archive-card" href="/archive/{{ issue.issue_date }}">
+          <p class="meta">{{ format_date(issue.issue_date) }}</p>
+          <h2>{{ issue.subject }}</h2>
+          <p>{{ issue.preheader }}</p>
+          <span class="read-link">{{ issue.stories|length }} stories · Read →</span>
+        </a>
+      {% else %}
+        <div class="empty-card">
+          <p>No issues yet. <a href="/#subscribe">Subscribe</a> to get the first one.</p>
+        </div>
+      {% endfor %}
+    </div>
+
+    {% if pages > 1 %}
+      <nav class="pagination" aria-label="Archive pages">
+        {% if has_prev %}<a href="/archive?page={{ page - 1 }}">← Newer</a>{% else %}<span></span>{% endif %}
+        <span>Page {{ page }} of {{ pages }}</span>
+        {% if has_next %}<a href="/archive?page={{ page + 1 }}">Older →</a>{% else %}<span></span>{% endif %}
+      </nav>
+    {% endif %}
+  </section>
+
+  <section class="wrap subscribe-band">
+    <div>
+      <h2>Get the next issue</h2>
+      <p>One email a day about what changed in AI and what it means for your code.</p>
+    </div>
+    {% include "public/_signup.html" %}
+  </section>
+{% endblock %}

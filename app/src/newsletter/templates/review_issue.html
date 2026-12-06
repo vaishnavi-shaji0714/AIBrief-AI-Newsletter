@@ -1,0 +1,171 @@
+{% extends "base.html" %}
+{% block title %}{{ issue.subject }} · Review{% endblock %}
+{% block body %}
+  <div class="toolbar">
+    <a href="/review">← Review queue</a>
+    <span class="sub">{{ issue.issue_date }} · {{ "practice mode" if row.channel == "practice" else "live mode" }}</span>
+  </div>
+
+  <div class="top" style="margin-top:14px">
+    <h1 style="max-width:720px">{{ issue.subject }}</h1>
+    <span class="pill {{ row.status }}">{{ row.status }}</span>
+  </div>
+  <p class="sub" style="color:var(--muted);margin-top:-8px">{{ issue.preheader }}</p>
+
+  {% if notice %}<div class="banner ok">{{ notice }}</div>{% endif %}
+  {% if form_error %}<div class="banner bad">{{ form_error }}</div>{% endif %}
+  {% if row.send_error %}<div class="banner bad"><strong>Last send error:</strong> {{ row.send_error }}</div>{% endif %}
+
+  {% if style_errors %}
+    <div class="banner bad">
+      <strong>Contract errors</strong>
+      <ul class="checks">{% for error in style_errors %}<li>{{ error }}</li>{% endfor %}</ul>
+    </div>
+  {% endif %}
+
+  {% if violations %}
+    <div class="banner warn">
+      <strong>Style check failed — approval is blocked until fixed</strong>
+      <ul class="checks">{% for violation in violations %}<li>{{ violation }}</li>{% endfor %}</ul>
+    </div>
+  {% elif not style_errors %}
+    <div class="banner ok">Schema and style checks pass. The live link check runs when you approve.</div>
+  {% endif %}
+
+  <div class="card">
+    <div class="meta">
+      <div><strong>Created</strong>{{ row.created_at.strftime("%d %b %Y, %H:%M") }}</div>
+      <div><strong>Discard at</strong>{{ row.discard_at.strftime("%d %b %Y, %H:%M") }}</div>
+      <div><strong>Approved</strong>{% if approval %}{{ approval.approved_at.strftime("%d %b, %H:%M") }} by {{ approval.approved_by }}{% else %}not yet{% endif %}</div>
+      <div><strong>Sent</strong>{% if row.sent_at %}{{ row.sent_at.strftime("%d %b, %H:%M") }}{% else %}not yet{% endif %}</div>
+      <div><strong>Model</strong>{{ issue.model_name }}</div>
+      <div><strong>Opened sources</strong>{{ opened|length }}</div>
+    </div>
+  </div>
+
+  <div class="split">
+    <form method="post" action="/review/{{ row.id }}/edit">
+      <div class="card">
+        <h3 style="margin-top:0">Edit draft</h3>
+        <div class="field">
+          <label for="subject">Subject (20–80)</label>
+          <input id="subject" name="subject" type="text" maxlength="80" value="{{ issue.subject }}" {% if row.status != 'draft' %}disabled{% endif %}>
+        </div>
+        <div class="field">
+          <label for="preheader">Preheader (10–120)</label>
+          <input id="preheader" name="preheader" type="text" maxlength="120" value="{{ issue.preheader }}" {% if row.status != 'draft' %}disabled{% endif %}>
+        </div>
+        <div class="field">
+          <label for="intro">Intro (120–500)</label>
+          <textarea id="intro" name="intro" maxlength="500" {% if row.status != 'draft' %}disabled{% endif %}>{{ issue.intro }}</textarea>
+        </div>
+
+        {% for story in issue.stories %}
+          <div class="story">
+            <h3>Story {{ loop.index }} · <code>{{ story.id }}</code></h3>
+            <div class="field">
+              <label>Headline (20–90)</label>
+              <input name="story-{{ loop.index0 }}-headline" type="text" maxlength="90" value="{{ story.headline }}" {% if row.status != 'draft' %}disabled{% endif %}>
+            </div>
+            <div class="row">
+              <div class="field">
+                <label>Source title (3–140)</label>
+                <input name="story-{{ loop.index0 }}-source_title" type="text" maxlength="140" value="{{ story.source_title }}" {% if row.status != 'draft' %}disabled{% endif %}>
+              </div>
+              <div class="field">
+                <label>Source URL</label>
+                <input name="story-{{ loop.index0 }}-source_url" type="text" value="{{ story.source_url }}" {% if row.status != 'draft' %}disabled{% endif %}>
+              </div>
+            </div>
+            <div class="field">
+              <label>Body (350–900)</label>
+              <textarea name="story-{{ loop.index0 }}-body" maxlength="900" {% if row.status != 'draft' %}disabled{% endif %}>{{ story.body }}</textarea>
+            </div>
+            <div class="field">
+              <label>Why it matters (120–320)</label>
+              <textarea name="story-{{ loop.index0 }}-why" maxlength="320" {% if row.status != 'draft' %}disabled{% endif %}>{{ story.why }}</textarea>
+            </div>
+            <div class="field">
+              <label>What you can take from this (80–240)</label>
+              <textarea name="story-{{ loop.index0 }}-take" maxlength="240" {% if row.status != 'draft' %}disabled{% endif %}>{{ story.take }}</textarea>
+            </div>
+          </div>
+        {% endfor %}
+
+        {% if row.status == 'draft' %}
+          <div class="buttons">
+            <button class="primary" type="submit">Save changes</button>
+            <span class="hint">Changes are re-checked against the contract.</span>
+          </div>
+        {% endif %}
+      </div>
+    </form>
+
+    <div>
+      <div class="card">
+        <h3 style="margin-top:0">Email preview</h3>
+        <iframe class="preview" title="Email preview" src="/review/{{ row.id }}/preview"></iframe>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0">Decision</h3>
+        <p class="hint" style="margin-top:0">
+          {% if row.channel == 'practice' %}
+            Practice mode: approval sends only to {{ "the owner" }}.
+          {% else %}
+            Live mode: approval queues the issue for the next send window.
+          {% endif %}
+        </p>
+
+        <div class="actions">
+          <form method="post" action="/review/{{ row.id }}/test">
+            <button type="submit" {% if row.status == 'discarded' %}disabled{% endif %}>Send test to owner</button>
+          </form>
+
+          {% if row.status in ['draft', 'approved'] %}
+            <form method="post" action="/review/{{ row.id }}/approve" onsubmit="return confirm('Approve this issue? Approval is the only path to sending.');">
+              <button class="approve" type="submit">Approve{% if row.channel == 'practice' %} and send to owner{% endif %}</button>
+            </form>
+          {% endif %}
+
+          {% if row.status == 'approved' and not row.sent_at %}
+            <form method="post" action="/review/{{ row.id }}/withdraw" onsubmit="return confirm('Withdraw this approval? The issue will not send.');">
+              <button class="danger" type="submit">Withdraw approval</button>
+            </form>
+          {% endif %}
+
+          {% if row.status == 'draft' %}
+            <form method="post" action="/review/{{ row.id }}/discard" onsubmit="return confirm('Discard this draft permanently?');">
+              <button class="danger" type="submit">Discard</button>
+            </form>
+          {% endif %}
+        </div>
+
+        {% if row.status == 'approved' %}
+          <p class="hint">Approved and waiting for the send job. You can withdraw the approval until it sends.</p>
+        {% elif row.status == 'sent' %}
+          <p class="hint">This issue has been sent and is read-only.</p>
+        {% elif row.status == 'discarded' %}
+          <p class="hint">This issue was discarded. Generate a new draft instead.</p>
+        {% endif %}
+      </div>
+
+      {% if sends %}
+        <div class="card">
+          <h3 style="margin-top:0">Send log</h3>
+          <table class="list">
+            <tbody>
+              {% for send in sends %}
+                <tr>
+                  <td>{{ send.kind }}</td>
+                  <td>{{ send.recipient }}</td>
+                  <td>{{ send.sent_at.strftime("%d %b, %H:%M") }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+    </div>
+  </div>
+{% endblock %}

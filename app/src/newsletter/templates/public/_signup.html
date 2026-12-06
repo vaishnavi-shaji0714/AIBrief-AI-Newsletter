@@ -1,0 +1,21 @@
+<form class="signup" data-signup novalidate>
+  <div class="fields">
+    <input class="field-email" name="email" type="email" autocomplete="email"
+           inputmode="email" placeholder="you@company.com" aria-label="Email address"
+           required maxlength="254">
+    <button type="submit">Subscribe</button>
+  </div>
+  <input class="field-name" name="name" type="text" autocomplete="given-name"
+         placeholder="First name (optional)" aria-label="First name (optional)" maxlength="120">
+  <div class="hp" aria-hidden="true">
+    <label for="company-hp">Company</label>
+    <input id="company-hp" name="company" type="text" tabindex="-1" autocomplete="off">
+  </div>
+  <label class="consent">
+    <input type="checkbox" name="consent" required>
+    <span>I agree to receive the daily email and accept the
+      <a href="/privacy">privacy policy</a>. Unsubscribe any time.</span>
+  </label>
+  <p class="form-message" role="status" aria-live="polite"></p>
+  <p class="fine">Double opt-in: one email to confirm. No spam, no selling your address.</p>
+</form>

@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Review queue · The AI Brief{% endblock %}
+{% block body %}
+  <div class="top">
+    <div>
+      <h1>Review queue</h1>
+      <div class="sub">The AI Brief for Developers · nothing sends without approval</div>
+    </div>
+    <a href="/" style="font-size:13px">Open site</a>
+  </div>
+
+  {% if notice %}
+    <div class="banner ok">{{ notice }}</div>
+  {% endif %}
+
+  <div class="card">
+    {% if rows %}
+      <table class="list">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Subject</th>
+            <th>Status</th>
+            <th>Mode</th>
+            <th>Discard</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>
+              <td>{{ row.issue_date }}</td>
+              <td><a href="/review/{{ row.id }}">{{ row.subject }}</a></td>
+              <td><span class="pill {{ row.status }}">{{ row.status }}</span></td>
+              <td>{{ "practice" if row.channel == "practice" else "live" }}</td>
+              <td>{{ row.discard_at.strftime("%d %b %H:%M") }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <div class="empty">No drafts yet. Run <code>python -m newsletter.cli draft</code> to create one.</div>
+    {% endif %}
+  </div>
+{% endblock %}

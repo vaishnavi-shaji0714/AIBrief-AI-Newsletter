@@ -1,0 +1,89 @@
+{% extends "public/base.html" %}
+{% block og_type %}article{% endblock %}
+
+{% block body %}
+  <article class="wrap article">
+    <nav class="crumb" aria-label="Breadcrumb">
+      <a href="/archive">Archive</a>
+      <span aria-hidden="true">/</span>
+      <span>{{ format_date(issue.issue_date) }}</span>
+    </nav>
+
+    <header class="article-head">
+      <p class="eyebrow">{{ format_date(issue.issue_date) }} · {{ read_minutes }} min read</p>
+      <h1>{{ issue.subject }}</h1>
+      <p class="lede">{{ issue.preheader }}</p>
+    </header>
+
+    <div class="article-tools" aria-label="Share and formats">
+      <span class="tool-label">Share</span>
+      <button class="share-button" type="button" data-share="x" data-url="{{ canonical }}" data-text="{{ issue.subject }}">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.9 2H22l-6.8 7.8L23.2 22h-6.3l-4.9-6.4L6.4 22H3.3l7.3-8.3L1.6 2H8l4.4 5.9L18.9 2Zm-1.1 18h1.7L7.1 3.9H5.3L17.8 20Z"/></svg>
+        X
+      </button>
+      <button class="share-button" type="button" data-share="linkedin" data-url="{{ canonical }}" data-text="{{ issue.subject }}">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.98 3.5A2.5 2.5 0 1 1 5 8.5a2.5 2.5 0 0 1 0-5ZM3 9h4v12H3V9Zm6.5 0h3.8v1.7h.1c.5-1 1.8-2 3.7-2 4 0 4.7 2.6 4.7 5.9V21h-4v-5.6c0-1.3 0-3-1.9-3s-2.1 1.4-2.1 2.9V21h-4V9Z"/></svg>
+        LinkedIn
+      </button>
+      <button class="share-button" type="button" data-share="copy" data-url="{{ canonical }}" title="Use this link in Instagram, WhatsApp, or anywhere else">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
+        Copy link
+      </button>
+      <button class="share-button" type="button" data-share="native" data-url="{{ canonical }}" data-text="{{ issue.subject }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/></svg>
+        Share
+      </button>
+      <a class="share-button" href="/archive/{{ issue.issue_date }}.md" title="Markdown version">.md</a>
+      <a class="share-button" href="/archive/{{ issue.issue_date }}.json" title="JSON version">.json</a>
+    </div>
+
+    <div class="article-body">
+      <p class="intro">{{ issue.intro }}</p>
+
+      {% for story in stories %}
+        <section class="story-block" id="{{ story.id }}">
+          <p class="story-kicker">Story {{ loop.index }} of {{ stories|length }}</p>
+          <h2>{{ story.headline }}</h2>
+          <p class="story-body">{{ story.body }}</p>
+
+          <div class="callout why">
+            <p class="callout-label">Why it matters</p>
+            <p>{{ story.why }}</p>
+          </div>
+          <div class="callout take">
+            <p class="callout-label">What to try</p>
+            <p>{{ story.take }}</p>
+          </div>
+
+          <p class="source">
+            Source:
+            <a href="{{ story.source_url }}" target="_blank" rel="noopener noreferrer nofollow">{{ story.source_title }}</a>
+          </p>
+        </section>
+      {% endfor %}
+    </div>
+
+    <section class="article-cta">
+      <div>
+        <h2>Get the next issue</h2>
+        <p>One email a day. Unsubscribe any time.</p>
+      </div>
+      {% include "public/_signup.html" %}
+    </section>
+
+    <nav class="issue-nav" aria-label="More issues">
+      {% if older %}
+        <a class="prev" href="/archive/{{ older.issue_date }}">
+          <span>← Older</span>
+          <strong>{{ older.subject }}</strong>
+        </a>
+      {% else %}<span></span>{% endif %}
+      {% if newer %}
+        <a class="next" href="/archive/{{ newer.issue_date }}">
+          <span>Newer →</span>
+          <strong>{{ newer.subject }}</strong>
+        </a>
+      {% endif %}
+    </nav>
+  </article>
+{% endblock %}

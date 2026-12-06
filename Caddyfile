@@ -1,0 +1,35 @@
+# Caddy is the only public service. The app serves the public site, the review
+# page, and the sign-up API. listmonk's /admin and /api are never proxied.
+
+{
+	email {$ACME_EMAIL:admin@aibrief.dev}
+}
+
+{$NEWSLETTER_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		# SAMEORIGIN keeps the review page's email preview iframe working.
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy strict-origin-when-cross-origin
+		Strict-Transport-Security "max-age=15552000"
+		-Server
+	}
+
+	# Public website, archive, RSS, sign-up API, reader sign-in, MCP, review page.
+	@app path / /archive /archive/* /latest /rss.xml /feed.json /llms.txt /robots.txt /sitemap.xml /privacy /privacy.html /about /how /how-it-is-made /search /login /login/* /account /account/* /logout /static/* /api/* /mcp /mcp/* /review /review/* /healthz
+	handle @app {
+		reverse_proxy app:8000
+	}
+
+	# listmonk public reader pages only: confirm, unsubscribe, assets, tracking.
+	@reader path /subscription/* /public/* /link/* /campaign/*
+	handle @reader {
+		reverse_proxy listmonk:9000
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+}

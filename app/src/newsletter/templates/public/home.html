@@ -1,0 +1,121 @@
+{% extends "public/base.html" %}
+
+{% block body %}
+  <section class="hero wrap">
+    <p class="eyebrow">Daily · about a four-minute read</p>
+    <h1>AI news for people who ship software.</h1>
+    <p class="lede">
+      One short email a day about what changed in AI, why it matters for the
+      code you write, and what to try next. Three or four stories. Every claim
+      links to a source an agent actually opened. A human approves every issue.
+    </p>
+    <div class="hero-actions">
+      <a class="button" href="#subscribe">Subscribe by email</a>
+      <a class="button button-ghost" href="/archive">Read the archive</a>
+    </div>
+  </section>
+
+  <section class="feature-grid wrap">
+    {% if latest %}
+      <a class="feature-card feature-dark" href="/archive/{{ latest.issue_date }}">
+        <span class="feature-badge">Latest issue</span>
+        <p class="meta">{{ format_date(latest.issue_date) }} · {{ latest.stories|length }} stories</p>
+        <h2>{{ latest.subject }}</h2>
+        <p>{{ latest.preheader }}</p>
+        <span class="read-link">Read the issue →</span>
+      </a>
+    {% else %}
+      <div class="feature-card feature-dark">
+        <span class="feature-badge">First issue</span>
+        <h2>The first issue is being written now.</h2>
+        <p>Subscribe below and it will arrive as soon as it has been read, checked, and approved.</p>
+        <a class="read-link" href="#subscribe">Subscribe by email →</a>
+      </div>
+    {% endif %}
+
+    <div class="feature-card feature-accent" id="subscribe">
+      <span class="feature-badge">Free · unsubscribe any time</span>
+      <h2>Get the next issue by email.</h2>
+      <p>One email a day. Double opt-in. No tracking pixels on this site.</p>
+      {% include "public/_signup.html" %}
+    </div>
+  </section>
+
+  <nav class="topic-row wrap" aria-label="Topics">
+    <a class="chip" href="/search?q=model"><span>01</span> Models</a>
+    <a class="chip" href="/search?q=agent"><span>02</span> Agents</a>
+    <a class="chip" href="/search?q=tool"><span>03</span> Tooling</a>
+    <a class="chip" href="/search?q=open"><span>04</span> Open weights</a>
+    <a class="chip" href="/search?q=api"><span>05</span> APIs</a>
+    <a class="chip" href="/search?q=safety"><span>06</span> Safety</a>
+  </nav>
+
+  {% if recent %}
+    <section class="wrap section">
+      <div class="section-head">
+        <h2>Recent issues</h2>
+        <a class="quiet-link" href="/archive">All issues →</a>
+      </div>
+      <div class="issue-grid">
+        {% for issue in recent %}
+          <a class="issue-card" href="/archive/{{ issue.issue_date }}">
+            <p class="meta">{{ format_date(issue.issue_date) }}</p>
+            <h3>{{ issue.subject }}</h3>
+            <p>{{ issue.preheader }}</p>
+            <span class="read-link">{{ issue.stories|length }} stories · Read →</span>
+          </a>
+        {% endfor %}
+      </div>
+    </section>
+  {% endif %}
+
+  <section class="wrap section">
+    <div class="section-head">
+      <h2>How an issue is made</h2>
+      <a class="quiet-link" href="/how">The full process →</a>
+    </div>
+    <div class="how-strip">
+      <div class="how-step">
+        <span class="step-number">01</span>
+        <h3>Collect and pick</h3>
+        <p>Agents read the configured AI blogs and choose three or four stories with a developer angle.</p>
+      </div>
+      <div class="how-step">
+        <span class="step-number">02</span>
+        <h3>Open every source</h3>
+        <p>Each chosen story is fetched and logged. Only pages an agent actually opened can be cited.</p>
+      </div>
+      <div class="how-step">
+        <span class="step-number">03</span>
+        <h3>Check, then approve</h3>
+        <p>Schema, style, provenance, and live links are checked in code. {{ owner_name }} approves the send.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap about" id="about">
+    <div class="about-copy">
+      <h2>Built for people who ship</h2>
+      <p>
+        The AI Brief is a one-person publication with agents doing collection,
+        research, and drafting. The judgement and the send button stay human.
+        That means fewer stories, but each one has been read, sourced, and
+        checked before it reaches your inbox.
+      </p>
+      <p>
+        Written by {{ owner_name }}. Read the <a href="/archive">archive</a> to
+        see the standard before you subscribe, or read
+        <a href="/how">how it is made</a>.
+      </p>
+    </div>
+    <aside class="about-note">
+      <p class="note-title">What you get</p>
+      <ul>
+        <li>3–4 stories, not a link dump</li>
+        <li>Why it matters and one thing to try</li>
+        <li>Original sources, opened by the agent</li>
+        <li>One email a day, easy unsubscribe</li>
+      </ul>
+    </aside>
+  </section>
+{% endblock %}

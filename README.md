@@ -1,0 +1,370 @@
+# The AI Brief for Developers
+
+An agent-written daily AI newsletter with a human on the send button. Built for
+Vaishnavi Thekkekkara from the PRD in `PRD.md`.
+
+**What it does**
+
+- Collects five developer-relevant AI feeds.
+- Uses one OpenAI-compatible model to pick 3–4 stories, write the draft, and critique it.
+- Researches every story at its source and logs the opened page.
+- Enforces schema, style, source provenance, and live links in code.
+- Shows a review page where the owner edits, previews, sends a test, and approves.
+- Publishes a public website with a subscribe form, a latest issue, and an archive of every sent issue.
+- Serves a modern light/dark reading experience with search, About, and How it is made pages.
+- Adds email magic-link sign-in so readers can see their subscription status and unsubscribe.
+- Adds share actions for X, LinkedIn, copy-link, and the native Web Share API.
+- Generates RSS, JSON Feed, a sitemap, per-issue Markdown and JSON, and `/llms.txt`.
+- Runs an MCP server for reading the archive, collecting feeds, and creating drafts for human review.
+- Sends practice issues only to the owner. Live issues go through listmonk to confirmed subscribers at 08:00 IST.
+- Uses listmonk double opt-in, one-click unsubscribe, and Amazon SES.
+
+Read `PRD.md` for the product decisions and `SPEC.md` for the architecture.
+
+## Repository map
+
+```
+PRD.md / SPEC.md / CONTRACT.md   product, decisions, issue schema
+docker-compose.yml               db, listmonk, app, Caddy, backup
+docker-compose.local.yml         loopback-only preview without Caddy/TLS
+Caddyfile                        public edge and route allow-list
+.env.example                     names only; copy to .env and fill
+db/init/                         schema + least-privilege roles
+app/                             public site, archive, pipeline, checks, review UI, tests
+```
+
+## Prerequisites
+
+- Docker Desktop or Docker Engine with Compose v2.
+- A server with ports 80 and 443 reachable (for Caddy TLS) when you go live.
+- An OpenAI-compatible model endpoint, API key, and model name.
+- A domain, an Amazon SES identity, and SES production access.
+- Two passwords you generate: database passwords and the review password.
+
+## 1. Configure
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Fill every empty value in `.env`. Do not commit it. Notes:
+
+- `NEWSLETTER_DOMAIN` must be a bare domain such as `aibrief.dev`, not a URL.
+- `SITE_URL` must match the public origin exactly, e.g. `https://aibrief.dev`.
+- `LLM_MODEL` is the model identifier your provider expects. Use a chat model
+  that accepts `temperature` and JSON mode; reasoning-only models may reject
+  those parameters.
+- `REVIEW_PASSWORD` protects `/review` with HTTP Basic auth.
+- `SESSION_SECRET` signs reader magic links and session cookies. Generate it with
+  `python -c "import secrets; print(secrets.token_hex(32))"`. Rotating it signs
+  every reader out.
+- `MCP_TOKEN` protects the `/mcp` endpoint. Generate it the same way. If it is
+  empty, the endpoint is unauthenticated; do not leave it empty in production.
+- `PRACTICE_MODE=true` until three practice issues are reviewed.
+
+The Compose file builds `DATABASE_URL` and `AGENT_DATABASE_URL` from the
+database passwords, so the app and agent use different database roles.
+
+### Using Groq
+
+Groq works because it exposes an OpenAI-compatible API. An API key never
+carries a model with it; you still choose a model per request. Create a key at
+<https://console.groq.com/keys>, then set:
+
+```dotenv
+LLM_BASE_URL=https://api.groq.com/openai/v1
+LLM_API_KEY=gsk_...
+LLM_MODEL=openai/gpt-oss-120b
+```
+
+To see the model IDs your key can use:
+
+```powershell
+docker compose exec app python -m newsletter.cli models
+```
+
+Model IDs change; trust that command over this page. At the time of writing,
+`openai/gpt-oss-120b` is the strongest production model on Groq's free plan.
+
+**The free plan has a low token limit.** Groq's free tier is roughly 30
+requests/minute, 1,000 requests/day, **8,000 tokens/minute**, and 200,000
+tokens/day per model. The default pipeline sends more than 8k tokens in a
+single picker call (120 candidates with 400-character summaries), so it will
+be rejected with `429 Too Many Requests`.
+
+The local `.env` already uses compact values that fit:
+
+```dotenv
+LLM_PICK_LIMIT=50
+LLM_CANDIDATE_SUMMARY_CHARS=180
+RESEARCH_EXCERPT_CHARS=2200
+```
+
+Those three knobs also exist in `.env.example`. Lower them further if Groq
+still returns 429. The client retries 429/5xx responses using `Retry-After`,
+so a draft may pause for a minute before continuing.
+
+Compact payloads trade some story choice and research depth for fitting the
+free tier. If quality drops, the options are Groq's paid developer plan (much
+higher limits, still inexpensive at one issue a day) or a free provider with a
+larger TPM allowance.
+
+## 2. Start
+
+```powershell
+docker compose up -d --build
+docker compose ps
+docker compose logs -f app
+```
+
+What starts:
+
+| Service | Role | Public? |
+| --- | --- | --- |
+| `web` (Caddy) | TLS, static site, proxying | Yes, 80/443 |
+| `app` | Public site, archive, pipeline, review UI, sign-up API, scheduler | No |
+| `db` | PostgreSQL for the newsletter and listmonk | No |
+| `listmonk` | Mailing list and campaign sender | Loopback only |
+| `backup` | Nightly `pg_dump` of the newsletter DB, 14-day retention | No |
+| `backup-listmonk` | Nightly `pg_dump` of the listmonk DB (subscribers), 14-day retention | No |
+
+### Local preview (no domain or TLS)
+
+On a laptop you usually do not want Caddy to request a certificate for the real
+domain. Use the local override and start only these services:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d db listmonk app
+```
+
+Then open:
+
+- Website: `http://localhost:8000/`
+- Archive: `http://localhost:8000/archive`
+- Review page: `http://localhost:8000/review`
+- listmonk admin: `http://localhost:9000`
+
+The app and listmonk are published on loopback only. The full stack from
+`docker compose up -d` is for the server, where `NEWSLETTER_DOMAIN` points at
+the machine and Caddy can obtain TLS.
+
+### Public site
+
+The app serves the whole reader-facing site. No separate static build is needed.
+
+| Route | What it shows |
+| --- | --- |
+| `/` | Hero, latest issue, subscribe card, topic chips, recent issues |
+| `/archive` | Every sent issue, paginated |
+| `/archive/YYYY-MM-DD` | One issue with its stories, sources, share actions, and subscribe form |
+| `/archive/YYYY-MM-DD.md` | The same issue as Markdown |
+| `/archive/YYYY-MM-DD.json` | The same issue as JSON |
+| `/latest` | Redirects to the newest issue |
+| `/search?q=` | Search published issues |
+| `/api/search?q=` | Search results as JSON |
+| `/about` | What the newsletter is and who it is for |
+| `/how` | The exact production and approval steps |
+| `/login` | Reader email magic-link sign-in |
+| `/account` | Signed-in reader subscription status and unsubscribe |
+| `/rss.xml` | RSS 2.0 feed of recent issues |
+| `/feed.json` | JSON Feed 1.1 |
+| `/llms.txt` | Publication summary, issues, MCP tools, and machine-readable links |
+| `/sitemap.xml` | Home, archive, About, How, search, privacy, and every issue |
+| `/privacy` | Privacy policy |
+| `/mcp` | MCP Streamable HTTP endpoint (bearer token when `MCP_TOKEN` is set) |
+| `/review` | Owner-only review queue |
+
+The archive reads only issues with `status = 'sent'` and `channel = 'live'`.
+Practice issues and drafts never become public. Until the first live issue is
+sent, the home page and archive show a friendly "first issue" state.
+
+### Reader sign-in
+
+`/login` sends a signed magic link to the address entered. The link is valid for
+`LOGIN_LINK_TTL_MINUTES` (15 by default) and opens `/account`, which shows the
+listmonk subscription status and an unsubscribe button. No password or reader
+account is stored.
+
+### MCP server
+
+The MCP server exposes the archive and the drafting pipeline to an MCP host.
+It cannot send email.
+
+```powershell
+# stdio transport
+docker compose exec -T app python -m newsletter.mcp_server
+```
+
+Point your MCP host at that command, or connect it to
+`https://<NEWSLETTER_DOMAIN>/mcp` for Streamable HTTP. Set `MCP_TOKEN` and send:
+
+```text
+Authorization: Bearer <MCP_TOKEN>
+```
+
+Tools:
+
+| Tool | What it does |
+| --- | --- |
+| `list_issues` | List published issues. |
+| `get_issue` | Read one published issue, stories, and sources. |
+| `search_issues` | Search published issues. |
+| `collect_feeds` | Fetch the configured RSS feeds. |
+| `create_draft` | Collect, research, write, check, and save a draft. |
+| `list_drafts` | List drafts waiting for review. |
+| `get_issue_status` | Read status, approval, and send time. |
+| `subscribe_email` | Add an address to the double opt-in list. |
+
+`create_draft` returns a `review_url`. The owner opens that URL, reads the
+draft, and approves it. The existing scheduler sends it only after the approval
+row exists. There is no MCP tool that sends or approves an issue.
+
+## 3. Finish listmonk setup
+
+listmonk is intentionally not public. Reach its admin UI through an SSH tunnel
+on the server (or directly on a local machine):
+
+```powershell
+ssh -L 9000:127.0.0.1:9000 user@your-server
+```
+
+Open `http://localhost:9000` and:
+
+1. Log in with `LISTMONK_ADMIN_USER` / `LISTMONK_ADMIN_PASSWORD` from `.env`.
+2. **Create the newsletter list** with **double opt-in** enabled. Record its numeric ID.
+3. **Create an API user** (Admin → Users) with permission to manage subscribers and campaigns. Copy its token.
+4. Put the list ID and token in `.env`:
+   - `LISTMONK_LIST_ID=1`
+   - `LISTMONK_API_TOKEN=...`
+   - `LISTMONK_API_USER=...`
+5. In **Settings → SMTP**, configure the SES SMTP endpoint, port 587, SES SMTP
+   username/password, and the sender address. Send a test email from listmonk.
+6. In **Settings → Appearance**, upload a logo and set the public pages to match
+   the site if you want a custom confirmation page.
+7. Edit the subscription opt-in email so it reads as a short welcome: what the
+   newsletter is, how often it arrives, and that the confirm link expires. This
+   is the reader's first email, so it is the welcome email for v1.
+8. Restart the app so it picks up the new token:
+
+```powershell
+docker compose up -d app
+```
+
+The listmonk installation prints a generated API token in the first-run logs if
+you set `LISTMONK_ADMIN_API_USER`:
+
+```powershell
+docker compose logs listmonk | Select-String LISTMONK_ADMIN_API_TOKEN
+```
+
+You can also create a fresh API user in the UI at any time.
+
+## 4. Generate and review a draft
+
+```powershell
+docker compose exec app python -m newsletter.cli draft
+```
+
+Then open `https://<NEWSLETTER_DOMAIN>/review` and log in with
+`REVIEW_USERNAME` / `REVIEW_PASSWORD`. From there you can:
+
+- edit and save the draft,
+- view the email preview,
+- send a test to `OWNER_EMAIL`,
+- approve (practice mode sends to the owner immediately),
+- discard.
+
+In live mode, approval marks the issue as approved and the send job starts the
+listmonk campaign at the next send window. Nothing is sent without an approval
+row in the database.
+
+Useful commands:
+
+```powershell
+docker compose exec app python -m newsletter.cli collect
+docker compose exec app python -m newsletter.cli discard
+docker compose exec app python -m newsletter.cli send --force
+```
+
+## 5. Schedule
+
+The in-app scheduler uses `Asia/Kolkata` (override with `TZ`):
+
+| Time | Job |
+| --- | --- |
+| Every 2 hours | Collect feeds |
+| 05:30 | Pick, research, write, critique, check, save draft |
+| 07:45 | Discard drafts that were not approved |
+| Every 5 minutes | Send approved issues; live issues wait until 08:00 |
+| 03:15 | Delete sign-up abuse hashes older than 90 days |
+
+The app must run as a single Uvicorn worker. Do not scale `app` to multiple
+replicas without moving the scheduler to a single dedicated process.
+
+## 6. Domain, email auth, and launch
+
+1. Point the domain's `A`/`AAAA` record at the server. Caddy obtains TLS automatically.
+2. Verify the domain in Amazon SES. Add the DKIM CNAME records.
+3. Add SPF and a DMARC record. Example starting point:
+   - SPF: `v=spf1 include:amazonses.com ~all`
+   - DMARC: `v=DMARC1; p=none; rua=mailto:dmarc@aibrief.dev`
+   Start with `p=none`, inspect reports, then tighten.
+4. Request SES production access and leave the sandbox.
+5. Send a test through listmonk and inspect the real headers for SPF, DKIM, and DMARC pass.
+6. Review three practice issues. Check every link by hand.
+7. Set `PRACTICE_MODE=false`, restart, and send the first live issue to confirmed subscribers.
+
+The launch checklist in `PRD.md` is the source of truth.
+
+## 7. Tests
+
+The checks are pure Python and do not need Docker:
+
+```powershell
+Set-Location app
+python -m pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Tests cover schema limits, duplicate detection, banned words, first person,
+emoji, known-term explanations, tone, URL normalisation, auth token signing and
+expiry, Markdown/JSON issue output, search escaping, email validation, public
+route rendering, the MCP bearer gate, and the reader sign-in flow. The current
+suite has 50 tests and does not need Docker.
+
+## Security notes
+
+- `.env` is gitignored; `.env.example` has names only.
+- listmonk's `/admin` and `/api` are never proxied by Caddy. Only reader routes
+  (`/subscription`, `/public`, `/link`, `/campaign`) are public.
+- The review page uses HTTP Basic auth over TLS. POST forms also check `Origin`.
+- Reader sign-in uses signed magic links and an `HttpOnly`, `SameSite=Lax`
+  session cookie. No password is stored. Rotating `SESSION_SECRET` signs every
+  reader out.
+- `/mcp` requires `Authorization: Bearer $MCP_TOKEN` when the token is set. MCP
+  tools cannot send or approve an issue; approval stays in `/review`.
+- The pipeline connects as `newsletter_agent`, which cannot read approvals, send
+  logs, sign-up events, or listmonk's database. The review/send app connects as
+  `newsletter_app`.
+- Sign-up uses a honeypot, rate limit, and a generic response to avoid account
+  enumeration. Double opt-in is enforced by listmonk.
+- Backups are local to the server. Copying them off-server is a known to-do
+  before launch; see `PRD.md` risks.
+
+## Troubleshooting
+
+- **App exits on start**: check `DATABASE_URL` construction and that `db` is healthy.
+- **`/review` returns 503**: `REVIEW_PASSWORD` is empty.
+- **Sign-up returns 503**: `LISTMONK_LIST_ID` or `LISTMONK_API_TOKEN` is missing.
+- **Sign-in returns 503**: `SESSION_SECRET` or `SMTP_HOST` is missing.
+- **MCP returns 401**: send `Authorization: Bearer <MCP_TOKEN>` or clear
+  `MCP_TOKEN` for local-only testing.
+- **MCP returns 421 behind a domain**: the site host is missing from the
+  transport security allowlist. It is derived from `SITE_URL`; check that value.
+- **Draft fails with "research failed"**: a source page needs JavaScript or
+  blocked the bot. Remove that feed or replace the story source; do not weaken
+  the opened-page rule.
+- **Draft fails schema repeatedly**: lower the temperature, use a stronger model,
+  or tighten the prompt. The validator is deliberately strict.
+- **No emails**: configure listmonk SMTP, verify SES, and check the spam folder
+  while the domain is new.

@@ -1,0 +1,96 @@
+{% extends "public/base.html" %}
+
+{% block body %}
+  <article class="wrap policy">
+    <p class="eyebrow">Privacy</p>
+    <h1>Privacy policy</h1>
+    <p class="updated">Last updated: 4 December 2026</p>
+
+    <p>
+      The AI Brief for Developers is a daily email newsletter. This page explains
+      what data is collected, why, and how to get it removed.
+    </p>
+
+    <h2>Who is responsible</h2>
+    <p>
+      {{ owner_name }}, the newsletter owner. Contact:
+      <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.
+    </p>
+
+    <h2>What is collected</h2>
+    <ul>
+      <li><strong>Email address</strong> — required to send the newsletter, confirm your subscription, and sign you in by magic link.</li>
+      <li><strong>First name</strong> — optional; used only to address the email.</li>
+      <li><strong>Subscription status</strong> — whether you are pending, confirmed, or unsubscribed.</li>
+      <li><strong>Delivery and engagement data</strong> — the mailing tool may record whether an email was delivered, opened, or clicked, to keep the list healthy and fix delivery problems.</li>
+      <li><strong>Abuse-prevention data</strong> — the sign-up and sign-in endpoints store a one-way hash of your IP address and email address, not the raw values, to rate-limit spam.</li>
+      <li><strong>Session cookie</strong> — set only after you use a sign-in link. It contains your email address and an expiry time, signed with a server secret. It is not used for advertising or analytics.</li>
+    </ul>
+
+    <h2>Why it is collected</h2>
+    <ul>
+      <li>To send the newsletter you asked for.</li>
+      <li>To confirm your subscription with double opt-in.</li>
+      <li>To sign you in when you request a magic link.</li>
+      <li>To honour unsubscribes and deletion requests.</li>
+      <li>To prevent abuse of the sign-up and sign-in forms and measure basic delivery health.</li>
+    </ul>
+
+    <h2>Legal basis</h2>
+    <p>
+      Consent. You give it by submitting the sign-up form and clicking the
+      confirmation link in the opt-in email. You can withdraw it at any time.
+    </p>
+
+    <h2>Who processes it</h2>
+    <ul>
+      <li><strong>listmonk</strong> — the self-hosted mailing list tool that stores subscribers and sends campaigns.</li>
+      <li><strong>Amazon SES</strong> — the email delivery provider.</li>
+      <li><strong>The newsletter server</strong> — hosts the application and database.</li>
+    </ul>
+    <p>Your data is not sold, rented, or shared for advertising.</p>
+
+    <h2>How long it is kept</h2>
+    <ul>
+      <li>While you are subscribed.</li>
+      <li>After unsubscribe: your address is kept on a suppression list so the newsletter is not sent to you again, and it is removed from active campaign audiences.</li>
+      <li>Sign-up abuse hashes are kept for up to 90 days.</li>
+    </ul>
+
+    <h2>Your choices</h2>
+    <ul>
+      <li><strong>Unsubscribe</strong> — every email includes a one-click unsubscribe link. It works without logging in.</li>
+      <li><strong>Access or deletion</strong> — email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> and ask. Requests are handled within 30 days.</li>
+      <li><strong>Complaints</strong> — you can also contact your local data protection authority.</li>
+    </ul>
+
+    <h2>Cookies and tracking on this site</h2>
+    <p>
+      This website uses no analytics, advertising cookies, or third-party
+      scripts. The only cookie is the signed session cookie set after you use a
+      sign-in link. It expires after {{ session_days }} days or when you sign
+      out. The sign-up form sends only the email address, optional first name,
+      and a hidden spam trap field to the newsletter server. Email engagement
+      tracking, if enabled in the mailing tool, is described above.
+    </p>
+    <p>
+      Share buttons for X and LinkedIn open those sites in a new tab only when
+      you click them. The copy-link button does not contact a third party.
+      Machine-readable issue files and the MCP endpoint contain published issue
+      text and source links, not subscriber data.
+    </p>
+
+    <h2>Changes</h2>
+    <p>
+      If this policy changes, the date at the top will change. Material changes
+      will be mentioned in the newsletter.
+    </p>
+
+    <h2>Security</h2>
+    <p>
+      Access to subscriber data is limited to the owner and the mailing tool.
+      The review application and mailing tool admin are not public. Secrets are
+      stored in environment variables, not in the code repository.
+    </p>
+  </article>
+{% endblock %}

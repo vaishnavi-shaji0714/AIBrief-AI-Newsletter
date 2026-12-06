@@ -1,0 +1,43 @@
+{% extends "public/base.html" %}
+
+{% block body %}
+  <section class="wrap">
+    <div class="auth-card">
+      <p class="eyebrow">Reader sign-in</p>
+      <h1>Sign in by email.</h1>
+      <p class="lede">
+        Enter the address you subscribed with. The link is valid for
+        {{ login_ttl }} minutes.
+      </p>
+
+      {% if sent %}
+        <p class="form-message ok" role="status">If that address can receive mail, a sign-in link is on its way.</p>
+      {% endif %}
+      {% if error %}
+        <p class="form-message bad" role="alert">{{ error }}</p>
+      {% endif %}
+
+      <form action="/login" method="post" novalidate>
+        <div class="signup">
+          <div class="fields">
+            <input type="email" name="email" value="{{ email }}" autocomplete="email"
+                   inputmode="email" placeholder="you@company.com" aria-label="Email address"
+                   required maxlength="254">
+            <button type="submit">Send link</button>
+          </div>
+          <div class="hp" aria-hidden="true">
+            <label for="company-hp">Company</label>
+            <input id="company-hp" name="company" type="text" tabindex="-1" autocomplete="off">
+          </div>
+          <p class="fine">
+            No password. The link opens a page where you can see your
+            subscription status and unsubscribe. Read the
+            <a href="/privacy">privacy policy</a>.
+          </p>
+        </div>
+      </form>
+
+      <p class="fine">Not subscribed yet? <a href="/#subscribe">Subscribe first</a>.</p>
+    </div>
+  </section>
+{% endblock %}
