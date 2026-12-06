@@ -168,6 +168,21 @@ async def login_submit(request: Request) -> HTMLResponse:
             status_code=503,
         )
 
+    # Only send links to addresses that are actually on the list. The response
+    # is identical either way, so this does not reveal who is subscribed.
+    try:
+        record = subscriber(email)
+    except SignupUnavailable:
+        log.exception("Could not check the subscriber list before sign-in")
+        return _render_login(
+            request,
+            error="Sign-in is temporarily unavailable.",
+            email=email,
+            status_code=503,
+        )
+    if not record or str(record.get("status", "")) == "blocklisted":
+        return _render_login(request, sent=True, email="")
+
     token = create_login_token(
         email, settings.session_secret, settings.login_link_ttl_minutes
     )

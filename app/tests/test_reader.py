@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 
+import newsletter.reader as reader
 import newsletter.review as review
 from newsletter.auth import SESSION_COOKIE, create_login_token
 from newsletter.config import get_settings
@@ -52,3 +53,29 @@ def test_logout_clears_the_cookie(monkeypatch) -> None:
         response = client.post("/logout", follow_redirects=False)
         assert response.status_code == 303
         assert client.get("/account", follow_redirects=False).status_code == 303
+
+
+def test_login_post_hides_whether_an_address_is_subscribed(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(reader, "subscriber", lambda email: None)
+    with _client(monkeypatch) as client:
+        response = client.post("/login", data={"email": "nobody@example.com"})
+        assert response.status_code == 200
+        assert "If that address can receive mail" in response.text
+
+
+def test_login_post_sends_a_link_to_a_subscriber(monkeypatch) -> None:
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(get_settings(), "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(reader, "subscriber", lambda email: {"status": "enabled"})
+    monkeypatch.setattr(
+        reader,
+        "send_login_email",
+        lambda settings, *, to_email, link: sent.append((to_email, link)),
+    )
+    with _client(monkeypatch) as client:
+        response = client.post("/login", data={"email": "reader@example.com"})
+        assert response.status_code == 200
+        assert "If that address can receive mail" in response.text
+        assert sent and sent[0][0] == "reader@example.com"
+        assert "/login/verify?token=" in sent[0][1]

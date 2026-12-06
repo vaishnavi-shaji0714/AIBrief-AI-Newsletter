@@ -330,7 +330,7 @@ Tests cover schema limits, duplicate detection, banned words, first person,
 emoji, known-term explanations, tone, URL normalisation, auth token signing and
 expiry, Markdown/JSON issue output, search escaping, email validation, public
 route rendering, the MCP bearer gate, and the reader sign-in flow. The current
-suite has 50 tests and does not need Docker.
+suite has 52 tests and does not need Docker.
 
 ## Security notes
 
