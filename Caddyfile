@@ -18,7 +18,7 @@
 	}
 
 	# Public website, archive, RSS, sign-up API, reader sign-in, MCP, review page.
-	@app path / /archive /archive/* /latest /rss.xml /feed.json /llms.txt /robots.txt /sitemap.xml /privacy /privacy.html /about /how /how-it-is-made /search /login /login/* /account /account/* /logout /static/* /api/* /mcp /mcp/* /review /review/* /healthz
+	@app path / /archive /archive/* /articles /latest /rss.xml /feed.json /llms.txt /robots.txt /sitemap.xml /privacy /privacy.html /about /how /how-it-is-made /search /login /login/* /account /account/* /logout /static/* /api/* /mcp /mcp/* /review /review/* /healthz
 	handle @app {
 		reverse_proxy app:8000
 	}

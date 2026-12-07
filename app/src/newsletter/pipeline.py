@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime
 from typing import Any
 
 import httpx
@@ -149,7 +149,11 @@ def pick_items(
         },
         ensure_ascii=False,
     )
-    result = llm.chat_json(PICK_SYSTEM, payload, temperature=0.3)
+    # Picking only needs a small JSON list. Capping it keeps the prompt plus
+    # completion under a low tokens-per-minute limit.
+    result = llm.chat_json(
+        PICK_SYSTEM, payload, temperature=0.3, max_tokens=2048
+    )
 
     picks = result.get("picks")
     if not isinstance(picks, list):
@@ -229,8 +233,55 @@ def _research_payload(notes: list[ResearchNote]) -> list[dict[str, Any]]:
     ]
 
 
+FIELD_LIMITS = {
+    "subject": 80,
+    "preheader": 120,
+    "intro": 500,
+    "headline": 90,
+    "body": 900,
+    "why": 320,
+    "take": 240,
+    "source_title": 140,
+}
+
+
+def _fit_text(value: object, limit: int) -> str:
+    """Trim an over-long field at a sentence boundary, as a last resort.
+
+    The prompts ask the model for the limits, and the schema still rejects
+    anything invalid. This only prevents a good draft from being thrown away
+    because one field ran a few characters long.
+    """
+    text = str(value or "").strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    floor = int(limit * 0.6)
+    for separator in (". ", "! ", "? ", "; ", ", "):
+        position = cut.rfind(separator)
+        if position >= floor:
+            return cut[: position + len(separator)].rstrip()
+    return cut.rstrip()
+
+
 def _normalise(data: dict, issue_date: date, settings: Settings) -> dict:
     data = dict(data or {})
+    # Repair prompts sometimes echo their wrapper instead of returning the
+    # issue object itself. Accept the nested object rather than failing.
+    nested = data.get("draft")
+    if isinstance(nested, dict):
+        data = dict(nested)
+    for field, limit in FIELD_LIMITS.items():
+        if field in data:
+            data[field] = _fit_text(data[field], limit)
+    stories = data.get("stories")
+    if isinstance(stories, list):
+        for story in stories:
+            if not isinstance(story, dict):
+                continue
+            for field, limit in FIELD_LIMITS.items():
+                if field in story:
+                    story[field] = _fit_text(story[field], limit)
     data["issue_date"] = issue_date.isoformat()
     data["generated_at"] = _now(settings).isoformat(timespec="seconds")
     data["model"] = settings.llm_model
@@ -353,16 +404,9 @@ def generate_issue(
     return issue
 
 
-def _discard_at(issue_date: date, settings: Settings) -> datetime:
-    local_now = _now(settings)
-    target = datetime.combine(
-        issue_date,
-        time(settings.discard_hour, settings.discard_minute),
-        tzinfo=settings.tzinfo,
-    )
-    if target <= local_now + timedelta(minutes=5):
-        target = local_now + timedelta(hours=2)
-    return target
+def _no_expiry(settings: Settings) -> datetime:
+    """Drafts do not expire. The column is retained for older databases."""
+    return datetime(9999, 12, 31, 23, 59, 59, tzinfo=settings.tzinfo)
 
 
 def _channel(settings: Settings) -> str:
@@ -375,7 +419,7 @@ def save_draft(
     opened: list[OpenedPage],
     settings: Settings,
 ) -> str:
-    discard_at = _discard_at(issue.issue_date, settings)
+    discard_at = _no_expiry(settings)
     stories = issue.as_contract_dict()["stories"]
 
     with connection("agent") as conn:
@@ -491,20 +535,3 @@ def run_pipeline(issue_date: date | None = None) -> str:
         raise PipelineError("Link check failed: " + "; ".join(link_errors))
 
     return save_draft(issue, notes, opened, settings)
-
-
-def discard_expired() -> int:
-    """Discard drafts that were not approved before the cut-off."""
-    with connection("agent") as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE issues
-                SET status = 'discarded'
-                WHERE status = 'draft' AND discard_at < now()
-                """
-            )
-            count = cur.rowcount
-    if count:
-        log.info("Discarded %s expired draft(s)", count)
-    return count

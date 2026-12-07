@@ -1,16 +1,17 @@
 """Reader sign-in and subscription management.
 
-Email magic links are the only login method. No password is stored. A
-short-lived signed link is emailed, and a longer-lived signed cookie identifies
-the reader afterwards. Rotating SESSION_SECRET signs everyone out.
+Email is the only credential. A reader enters their address, receives a
+six-digit code, and enters that code to open their account. No password is
+stored. A longer-lived signed cookie identifies the reader afterwards.
+Rotating SESSION_SECRET invalidates every outstanding code and session.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from pathlib import Path
-from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -18,13 +19,13 @@ from fastapi.templating import Jinja2Templates
 
 from newsletter.auth import (
     SESSION_COOKIE,
-    create_login_token,
+    create_login_code,
     create_session_token,
-    verify_login_token,
+    verify_login_code,
     verify_session_token,
 )
 from newsletter.config import get_settings
-from newsletter.mailer import send_login_email
+from newsletter.mailer import send_login_code
 from newsletter.public_site import _base_context
 from newsletter.signup import (
     SignupUnavailable,
@@ -70,14 +71,6 @@ def _same_origin(request: Request) -> bool:
     return origin.rstrip("/") in allowed
 
 
-def _site_base(request: Request) -> str:
-    settings = get_settings()
-    host = request.headers.get("host", "")
-    if host.startswith("localhost") or host.startswith("127.0.0.1"):
-        return str(request.base_url).rstrip("/")
-    return settings.site_url.rstrip("/")
-
-
 def _session_email(request: Request) -> str | None:
     settings = get_settings()
     token = request.cookies.get(SESSION_COOKIE)
@@ -88,12 +81,34 @@ def _session_email(request: Request) -> str | None:
     )
 
 
+def _set_session(response: HTMLResponse | RedirectResponse, email: str, request: Request) -> None:
+    settings = get_settings()
+    secure = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+        == "https"
+    )
+    response.set_cookie(
+        SESSION_COOKIE,
+        create_session_token(
+            email, settings.session_secret, settings.session_ttl_days
+        ),
+        max_age=settings.session_ttl_days * 86400,
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )
+
+
 def _render_login(
     request: Request,
     *,
+    step: str = "email",
     sent: bool = False,
     error: str | None = None,
     email: str = "",
+    pending_token: str = "",
     status_code: int = 200,
 ) -> HTMLResponse:
     settings = get_settings()
@@ -105,10 +120,12 @@ def _render_login(
     )
     context.update(
         {
+            "step": step,
             "sent": sent,
             "error": error,
             "email": email,
-            "login_ttl": settings.login_link_ttl_minutes,
+            "pending_token": pending_token,
+            "code_ttl": settings.login_code_ttl_minutes,
         }
     )
     return TEMPLATES.TemplateResponse(
@@ -133,7 +150,13 @@ async def login_submit(request: Request) -> HTMLResponse:
     email = str(form.get("email", "")).strip().lower()[:254]
     company = str(form.get("company", "")).strip()
     if company:
-        return _render_login(request, sent=True, email="")
+        return _render_login(
+            request,
+            step="code",
+            sent=True,
+            email=email,
+            pending_token="",
+        )
 
     ip = _client_ip(request)
     if _rate_limited(f"ip:{ip}", limit=10) or (
@@ -168,7 +191,7 @@ async def login_submit(request: Request) -> HTMLResponse:
             status_code=503,
         )
 
-    # Only send links to addresses that are actually on the list. The response
+    # Only send codes to addresses that are actually on the list. The response
     # is identical either way, so this does not reveal who is subscribed.
     try:
         record = subscriber(email)
@@ -180,57 +203,86 @@ async def login_submit(request: Request) -> HTMLResponse:
             email=email,
             status_code=503,
         )
-    if not record or str(record.get("status", "")) == "blocklisted":
-        return _render_login(request, sent=True, email="")
 
-    token = create_login_token(
-        email, settings.session_secret, settings.login_link_ttl_minutes
+    code, token = create_login_code(
+        email, settings.session_secret, settings.login_code_ttl_minutes
     )
-    link = f"{_site_base(request)}/login/verify?token={quote(token)}"
-    try:
-        send_login_email(settings, to_email=email, link=link)
-    except Exception:
-        log.exception("Could not send sign-in email")
+    if not record or str(record.get("status", "")) == "blocklisted":
         return _render_login(
             request,
-            error="Could not send the sign-in email. Try again in a minute.",
+            step="code",
+            sent=True,
+            email=email,
+            pending_token=token,
+        )
+
+    try:
+        send_login_code(settings, to_email=email, code=code)
+    except Exception:
+        log.exception("Could not send sign-in code")
+        return _render_login(
+            request,
+            error="Could not send the sign-in code. Try again in a minute.",
             email=email,
             status_code=502,
         )
 
-    return _render_login(request, sent=True, email="")
-
-
-@router.get("/login/verify", response_model=None)
-def login_verify(request: Request, token: str = "") -> RedirectResponse | HTMLResponse:
-    settings = get_settings()
-    email = verify_login_token(
-        token, settings.session_secret, settings.login_link_ttl_minutes
+    return _render_login(
+        request,
+        step="code",
+        sent=True,
+        email=email,
+        pending_token=token,
     )
-    if not email:
+
+
+@router.post("/login/code")
+async def login_code_submit(request: Request) -> HTMLResponse:
+    settings = get_settings()
+    if not _same_origin(request):
+        return _render_login(
+            request, step="code", error="Cross-origin request blocked.", status_code=403
+        )
+
+    form = await request.form()
+    email = str(form.get("email", "")).strip().lower()[:254]
+    token = str(form.get("token", ""))[:512]
+    code = str(form.get("code", "")).strip()[:12]
+    company = str(form.get("company", "")).strip()
+    if company:
+        return _render_login(
+            request, step="code", error="That code is not valid.", email=email,
+            pending_token=token, status_code=400,
+        )
+
+    ip = _client_ip(request)
+    token_key = hashlib.sha256(token.encode()).hexdigest()[:24]
+    if _rate_limited(f"code-ip:{ip}", limit=20, window=900) or _rate_limited(
+        f"code-token:{token_key}", limit=5, window=900
+    ):
         return _render_login(
             request,
-            error="This sign-in link is invalid or has expired. Request a new one.",
+            step="code",
+            error="Too many attempts. Request a new code.",
+            email=email,
+            status_code=429,
+        )
+
+    verified = verify_login_code(
+        token, code, settings.session_secret, settings.login_code_ttl_minutes
+    )
+    if not verified:
+        return _render_login(
+            request,
+            step="code",
+            error="That code is wrong or has expired. Try again.",
+            email=email,
+            pending_token=token,
             status_code=400,
         )
 
     response = RedirectResponse("/account", status_code=303)
-    secure = (
-        request.url.scheme == "https"
-        or request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
-        == "https"
-    )
-    response.set_cookie(
-        SESSION_COOKIE,
-        create_session_token(
-            email, settings.session_secret, settings.session_ttl_days
-        ),
-        max_age=settings.session_ttl_days * 86400,
-        httponly=True,
-        secure=secure,
-        samesite="lax",
-        path="/",
-    )
+    _set_session(response, verified, request)
     return response
 
 

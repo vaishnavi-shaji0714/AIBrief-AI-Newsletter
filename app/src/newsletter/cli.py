@@ -8,7 +8,7 @@ from newsletter.collector import collect
 from newsletter.config import get_settings
 from newsletter.db import close_pools, init_pool
 from newsletter.llm import LLMError, list_models
-from newsletter.pipeline import discard_expired, run_pipeline
+from newsletter.pipeline import run_pipeline
 from newsletter.sending import send_approved
 
 
@@ -22,10 +22,9 @@ def main() -> None:
     )
     draft = sub.add_parser("draft", help="Collect feeds and produce a draft")
     draft.add_argument("--date", help="Issue date (YYYY-MM-DD), default today")
-    sub.add_parser("discard", help="Discard expired untrusted drafts")
-    send = sub.add_parser("send", help="Send approved issues")
+    send = sub.add_parser("send", help="Retry approved issues that have not sent")
     send.add_argument(
-        "--force", action="store_true", help="Ignore the send-hour wait"
+        "--force", action="store_true", help="Deprecated; sends are immediate now"
     )
 
     args = parser.parse_args()
@@ -62,8 +61,6 @@ def main() -> None:
             issue_date = date.fromisoformat(args.date) if args.date else None
             issue_id = run_pipeline(issue_date)
             print(f"Draft created: {issue_id}")
-        elif args.command == "discard":
-            print(f"Discarded {discard_expired()} expired draft(s)")
         elif args.command == "send":
             sent = send_approved(force=args.force)
             print(f"Sent {len(sent)} issue(s)")

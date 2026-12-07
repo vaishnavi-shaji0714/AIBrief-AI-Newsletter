@@ -1,7 +1,8 @@
 import httpx
 import pytest
 
-from newsletter.llm import LLMError, _parse_json, _retry_delay
+from newsletter.config import Settings
+from newsletter.llm import LLM, LLMError, _parse_json, _retry_delay
 
 
 def test_parse_json_accepts_fenced_object() -> None:
@@ -22,6 +23,13 @@ def test_parse_json_rejects_non_object() -> None:
 def test_parse_json_rejects_missing_object() -> None:
     with pytest.raises(LLMError):
         _parse_json("no json here")
+
+
+def test_chat_json_retries_once_after_invalid_json(monkeypatch) -> None:
+    llm = LLM(Settings(llm_api_key="test", llm_model="test-model"))
+    replies = iter(["not json", '{"ok": true}'])
+    monkeypatch.setattr(llm, "chat", lambda *args, **kwargs: next(replies))
+    assert llm.chat_json("system", "user") == {"ok": True}
 
 
 def test_retry_delay_honours_retry_after() -> None:

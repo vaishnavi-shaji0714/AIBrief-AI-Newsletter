@@ -192,7 +192,7 @@ def list_drafts() -> list[dict[str, Any]]:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, issue_date, channel, status, subject, created_at, discard_at
+                SELECT id, issue_date, channel, status, subject, created_at
                 FROM issues
                 WHERE status = 'draft'
                 ORDER BY created_at DESC
@@ -208,7 +208,6 @@ def list_drafts() -> list[dict[str, Any]]:
             "status": row["status"],
             "subject": row["subject"],
             "created_at": row["created_at"].isoformat(),
-            "discard_at": row["discard_at"].isoformat(),
             "review_url": _review_url(str(row["id"])),
         }
         for row in rows

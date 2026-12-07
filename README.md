@@ -1,6 +1,6 @@
 # The AI Brief for Developers
 
-An agent-written daily AI newsletter with a human on the send button. Built for
+An agent-written AI newsletter with a human on the send button. Built for
 Vaishnavi Thekkekkara from the PRD in `PRD.md`.
 
 **What it does**
@@ -12,12 +12,12 @@ Vaishnavi Thekkekkara from the PRD in `PRD.md`.
 - Shows a review page where the owner edits, previews, sends a test, and approves.
 - Publishes a public website with a subscribe form, a latest issue, and an archive of every sent issue.
 - Serves a modern light/dark reading experience with search, About, and How it is made pages.
-- Adds email magic-link sign-in so readers can see their subscription status and unsubscribe.
+- Adds email sign-in with a six-digit code so readers can see their subscription status and unsubscribe.
 - Adds share actions for X, LinkedIn, copy-link, and the native Web Share API.
 - Generates RSS, JSON Feed, a sitemap, per-issue Markdown and JSON, and `/llms.txt`.
 - Runs an MCP server for reading the archive, collecting feeds, and creating drafts for human review.
-- Sends practice issues only to the owner. Live issues go through listmonk to confirmed subscribers at 08:00 IST.
-- Uses listmonk double opt-in, one-click unsubscribe, and Amazon SES.
+- Sends practice issues only to the owner. Live issues go through listmonk to confirmed subscribers as soon as the owner approves them.
+- Uses listmonk double opt-in, one-click unsubscribe, and any SMTP provider (SES, Resend, Gmail for testing).
 
 Read `PRD.md` for the product decisions and `SPEC.md` for the architecture.
 
@@ -38,7 +38,7 @@ app/                             public site, archive, pipeline, checks, review 
 - Docker Desktop or Docker Engine with Compose v2.
 - A server with ports 80 and 443 reachable (for Caddy TLS) when you go live.
 - An OpenAI-compatible model endpoint, API key, and model name.
-- A domain, an Amazon SES identity, and SES production access.
+- A domain and an SMTP provider. Amazon SES or Resend with a verified domain is recommended for real subscribers; Gmail SMTP is fine for local testing.
 - Two passwords you generate: database passwords and the review password.
 
 ## 1. Configure
@@ -55,9 +55,9 @@ Fill every empty value in `.env`. Do not commit it. Notes:
   that accepts `temperature` and JSON mode; reasoning-only models may reject
   those parameters.
 - `REVIEW_PASSWORD` protects `/review` with HTTP Basic auth.
-- `SESSION_SECRET` signs reader magic links and session cookies. Generate it with
-  `python -c "import secrets; print(secrets.token_hex(32))"`. Rotating it signs
-  every reader out.
+- `SESSION_SECRET` signs reader sign-in codes and session cookies. Generate it
+  with `python -c "import secrets; print(secrets.token_hex(32))"`. Rotating it
+  invalidates every outstanding code and signs every reader out.
 - `MCP_TOKEN` protects the `/mcp` endpoint. Generate it the same way. If it is
   empty, the endpoint is unauthenticated; do not leave it empty in production.
 - `PRACTICE_MODE=true` until three practice issues are reviewed.
@@ -98,11 +98,13 @@ The local `.env` already uses compact values that fit:
 LLM_PICK_LIMIT=50
 LLM_CANDIDATE_SUMMARY_CHARS=180
 RESEARCH_EXCERPT_CHARS=2200
+LLM_MAX_TOKENS=3072
 ```
 
-Those three knobs also exist in `.env.example`. Lower them further if Groq
-still returns 429. The client retries 429/5xx responses using `Retry-After`,
-so a draft may pause for a minute before continuing.
+Those knobs also exist in `.env.example`. Lower them further if Groq still
+returns 429 or 413. The client retries 429/5xx responses using `Retry-After`,
+so a draft may pause for a minute before continuing. A 413 means the prompt
+plus `LLM_MAX_TOKENS` is over the per-minute limit; lower one of them.
 
 Compact payloads trade some story choice and research depth for fitting the
 free tier. If quality drops, the options are Groq's paid developer plan (much
@@ -156,6 +158,7 @@ The app serves the whole reader-facing site. No separate static build is needed.
 | --- | --- |
 | `/` | Hero, latest issue, subscribe card, topic chips, recent issues |
 | `/archive` | Every sent issue, paginated |
+| `/articles` | Short alias that redirects to `/archive` |
 | `/archive/YYYY-MM-DD` | One issue with its stories, sources, share actions, and subscribe form |
 | `/archive/YYYY-MM-DD.md` | The same issue as Markdown |
 | `/archive/YYYY-MM-DD.json` | The same issue as JSON |
@@ -164,7 +167,7 @@ The app serves the whole reader-facing site. No separate static build is needed.
 | `/api/search?q=` | Search results as JSON |
 | `/about` | What the newsletter is and who it is for |
 | `/how` | The exact production and approval steps |
-| `/login` | Reader email magic-link sign-in |
+| `/login` | Reader email sign-in: enter an address, then a six-digit code |
 | `/account` | Signed-in reader subscription status and unsubscribe |
 | `/rss.xml` | RSS 2.0 feed of recent issues |
 | `/feed.json` | JSON Feed 1.1 |
@@ -180,10 +183,11 @@ sent, the home page and archive show a friendly "first issue" state.
 
 ### Reader sign-in
 
-`/login` sends a signed magic link to the address entered. The link is valid for
-`LOGIN_LINK_TTL_MINUTES` (15 by default) and opens `/account`, which shows the
-listmonk subscription status and an unsubscribe button. No password or reader
-account is stored.
+`/login` sends a six-digit code to the address entered. The code is valid for
+`LOGIN_CODE_TTL_MINUTES` (10 by default). Entering it opens `/account`, which
+shows the listmonk subscription status and an unsubscribe button. No password
+or reader account is stored. Codes are accepted only for addresses that are
+already on the list, and unknown addresses receive the same generic response.
 
 ### MCP server
 
@@ -216,8 +220,8 @@ Tools:
 | `subscribe_email` | Add an address to the double opt-in list. |
 
 `create_draft` returns a `review_url`. The owner opens that URL, reads the
-draft, and approves it. The existing scheduler sends it only after the approval
-row exists. There is no MCP tool that sends or approves an issue.
+draft, and approves it. Approval sends the issue and writes the approval row.
+There is no MCP tool that sends or approves an issue.
 
 ## 3. Finish listmonk setup
 
@@ -237,8 +241,10 @@ Open `http://localhost:9000` and:
    - `LISTMONK_LIST_ID=1`
    - `LISTMONK_API_TOKEN=...`
    - `LISTMONK_API_USER=...`
-5. In **Settings → SMTP**, configure the SES SMTP endpoint, port 587, SES SMTP
-   username/password, and the sender address. Send a test email from listmonk.
+5. In **Settings → SMTP**, configure the same SMTP provider the app uses:
+   host, port 587, username/password, and the sender address. Send a test email
+   from listmonk. This is the path that sends double opt-in confirmations and
+   live campaigns.
 6. In **Settings → Appearance**, upload a logo and set the public pages to match
    the site if you want a custom confirmation page.
 7. Edit the subscription opt-in email so it reads as a short welcome: what the
@@ -271,19 +277,19 @@ Then open `https://<NEWSLETTER_DOMAIN>/review` and log in with
 - edit and save the draft,
 - view the email preview,
 - send a test to `OWNER_EMAIL`,
-- approve (practice mode sends to the owner immediately),
+- approve and send (practice mode emails the owner; live mode emails subscribers and publishes the issue),
 - discard.
 
-In live mode, approval marks the issue as approved and the send job starts the
-listmonk campaign at the next send window. Nothing is sent without an approval
-row in the database.
+Drafts do not expire. There is no approval cut-off and no send window: approve
+whenever you are ready. Nothing is sent without an approval row in the
+database. If a send fails, the issue stays approved and the review page shows
+the error; **Send now** retries it.
 
 Useful commands:
 
 ```powershell
 docker compose exec app python -m newsletter.cli collect
-docker compose exec app python -m newsletter.cli discard
-docker compose exec app python -m newsletter.cli send --force
+docker compose exec app python -m newsletter.cli send
 ```
 
 ## 5. Schedule
@@ -294,22 +300,32 @@ The in-app scheduler uses `Asia/Kolkata` (override with `TZ`):
 | --- | --- |
 | Every 2 hours | Collect feeds |
 | 05:30 | Pick, research, write, critique, check, save draft |
-| 07:45 | Discard drafts that were not approved |
-| Every 5 minutes | Send approved issues; live issues wait until 08:00 |
+| Every 5 minutes | Retry approved issues whose send failed (approval itself sends immediately) |
 | 03:15 | Delete sign-up abuse hashes older than 90 days |
+
+Drafts never expire. You can review, approve, and send at any time.
 
 The app must run as a single Uvicorn worker. Do not scale `app` to multiple
 replicas without moving the scheduler to a single dedicated process.
 
+### Do not use Playwright to send email
+
+Playwright is a browser automation tool. It is useful for testing that the
+sign-up form, review page, and share buttons work. It is not an email sender
+and should not be used to drive listmonk's admin UI: browser automation is
+slow, breaks when the UI changes, and can double-send if a click is retried.
+The supported send path is approval in `/review`, which calls listmonk's API.
+`python -m newsletter.cli send` retries a failed send without touching the UI.
+
 ## 6. Domain, email auth, and launch
 
 1. Point the domain's `A`/`AAAA` record at the server. Caddy obtains TLS automatically.
-2. Verify the domain in Amazon SES. Add the DKIM CNAME records.
-3. Add SPF and a DMARC record. Example starting point:
+2. Verify the sending domain with your SMTP provider (Amazon SES or Resend) and add its DKIM records.
+3. Add SPF and a DMARC record. Example for SES:
    - SPF: `v=spf1 include:amazonses.com ~all`
    - DMARC: `v=DMARC1; p=none; rua=mailto:dmarc@aibrief.dev`
    Start with `p=none`, inspect reports, then tighten.
-4. Request SES production access and leave the sandbox.
+4. If you use SES, request production access and leave the sandbox.
 5. Send a test through listmonk and inspect the real headers for SPF, DKIM, and DMARC pass.
 6. Review three practice issues. Check every link by hand.
 7. Set `PRACTICE_MODE=false`, restart, and send the first live issue to confirmed subscribers.
@@ -330,7 +346,7 @@ Tests cover schema limits, duplicate detection, banned words, first person,
 emoji, known-term explanations, tone, URL normalisation, auth token signing and
 expiry, Markdown/JSON issue output, search escaping, email validation, public
 route rendering, the MCP bearer gate, and the reader sign-in flow. The current
-suite has 52 tests and does not need Docker.
+suite has 58 tests and does not need Docker.
 
 ## Security notes
 
@@ -338,9 +354,10 @@ suite has 52 tests and does not need Docker.
 - listmonk's `/admin` and `/api` are never proxied by Caddy. Only reader routes
   (`/subscription`, `/public`, `/link`, `/campaign`) are public.
 - The review page uses HTTP Basic auth over TLS. POST forms also check `Origin`.
-- Reader sign-in uses signed magic links and an `HttpOnly`, `SameSite=Lax`
-  session cookie. No password is stored. Rotating `SESSION_SECRET` signs every
-  reader out.
+- Reader sign-in uses a signed six-digit code token and an `HttpOnly`,
+  `SameSite=Lax` session cookie. No password is stored. Rotating
+  `SESSION_SECRET` invalidates every outstanding code and signs every reader
+  out. Codes are only sent to addresses already on the list.
 - `/mcp` requires `Authorization: Bearer $MCP_TOKEN` when the token is set. MCP
   tools cannot send or approve an issue; approval stays in `/review`.
 - The pipeline connects as `newsletter_agent`, which cannot read approvals, send

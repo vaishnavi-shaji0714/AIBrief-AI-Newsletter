@@ -10,7 +10,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from newsletter.collector import collect
 from newsletter.config import get_settings
 from newsletter.housekeeping import purge_old_signup_events
-from newsletter.pipeline import discard_expired, run_pipeline
+from newsletter.pipeline import run_pipeline
 from newsletter.sending import send_approved
 
 log = logging.getLogger(__name__)
@@ -61,17 +61,6 @@ def start_scheduler() -> BackgroundScheduler:
         max_instances=1,
         coalesce=True,
         misfire_grace_time=3600,
-    )
-    scheduler.add_job(
-        lambda: _safe("discard", discard_expired),
-        CronTrigger(
-            hour=settings.discard_hour,
-            minute=settings.discard_minute,
-            timezone=settings.tzinfo,
-        ),
-        id="discard",
-        max_instances=1,
-        coalesce=True,
     )
     scheduler.add_job(
         lambda: _safe("send", send_approved),

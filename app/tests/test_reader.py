@@ -2,7 +2,7 @@ from fastapi.testclient import TestClient
 
 import newsletter.reader as reader
 import newsletter.review as review
-from newsletter.auth import SESSION_COOKIE, create_login_token
+from newsletter.auth import SESSION_COOKIE, create_login_code
 from newsletter.config import get_settings
 
 
@@ -17,10 +17,14 @@ def _client(monkeypatch) -> TestClient:
     return TestClient(review.app)
 
 
-def test_login_verify_sets_session_and_opens_account(monkeypatch) -> None:
-    token = create_login_token("Reader@Example.com", "test-secret", ttl_minutes=15)
+def test_login_code_sets_session_and_opens_account(monkeypatch) -> None:
+    code, token = create_login_code("Reader@Example.com", "test-secret", ttl_minutes=10)
     with _client(monkeypatch) as client:
-        response = client.get(f"/login/verify?token={token}", follow_redirects=False)
+        response = client.post(
+            "/login/code",
+            data={"token": token, "code": code, "email": "reader@example.com"},
+            follow_redirects=False,
+        )
         assert response.status_code == 303
         assert response.headers["location"] == "/account"
         cookie = response.cookies.get(SESSION_COOKIE)
@@ -31,9 +35,14 @@ def test_login_verify_sets_session_and_opens_account(monkeypatch) -> None:
         assert "reader@example.com" in account.text
 
 
-def test_login_verify_rejects_a_bad_token(monkeypatch) -> None:
+def test_login_code_rejects_a_bad_code(monkeypatch) -> None:
+    code, token = create_login_code("reader@example.com", "test-secret", ttl_minutes=10)
+    bad = "000000" if code != "000000" else "111111"
     with _client(monkeypatch) as client:
-        response = client.get("/login/verify?token=not-a-token")
+        response = client.post(
+            "/login/code",
+            data={"token": token, "code": bad, "email": "reader@example.com"},
+        )
         assert response.status_code == 400
         assert SESSION_COOKIE not in response.cookies
 
@@ -46,9 +55,13 @@ def test_account_requires_a_session(monkeypatch) -> None:
 
 
 def test_logout_clears_the_cookie(monkeypatch) -> None:
-    token = create_login_token("reader@example.com", "test-secret", ttl_minutes=15)
+    code, token = create_login_code("reader@example.com", "test-secret", ttl_minutes=10)
     with _client(monkeypatch) as client:
-        client.get(f"/login/verify?token={token}", follow_redirects=False)
+        client.post(
+            "/login/code",
+            data={"token": token, "code": code, "email": "reader@example.com"},
+            follow_redirects=False,
+        )
         assert client.get("/account").status_code == 200
         response = client.post("/logout", follow_redirects=False)
         assert response.status_code == 303
@@ -61,21 +74,22 @@ def test_login_post_hides_whether_an_address_is_subscribed(monkeypatch) -> None:
     with _client(monkeypatch) as client:
         response = client.post("/login", data={"email": "nobody@example.com"})
         assert response.status_code == 200
-        assert "If that address can receive mail" in response.text
+        assert "We sent a six-digit code" in response.text
 
 
-def test_login_post_sends_a_link_to_a_subscriber(monkeypatch) -> None:
+def test_login_post_sends_a_code_to_a_subscriber(monkeypatch) -> None:
     sent: list[tuple[str, str]] = []
     monkeypatch.setattr(get_settings(), "smtp_host", "smtp.example.com")
     monkeypatch.setattr(reader, "subscriber", lambda email: {"status": "enabled"})
     monkeypatch.setattr(
         reader,
-        "send_login_email",
-        lambda settings, *, to_email, link: sent.append((to_email, link)),
+        "send_login_code",
+        lambda settings, *, to_email, code: sent.append((to_email, code)),
     )
     with _client(monkeypatch) as client:
         response = client.post("/login", data={"email": "reader@example.com"})
         assert response.status_code == 200
-        assert "If that address can receive mail" in response.text
+        assert "We sent a six-digit code" in response.text
         assert sent and sent[0][0] == "reader@example.com"
-        assert "/login/verify?token=" in sent[0][1]
+        assert len(sent[0][1]) == 6 and sent[0][1].isdigit()
+        assert 'name="token"' in response.text

@@ -4,40 +4,69 @@
   <section class="wrap">
     <div class="auth-card">
       <p class="eyebrow">Reader sign-in</p>
-      <h1>Sign in by email.</h1>
-      <p class="lede">
-        Enter the address you subscribed with. The link is valid for
-        {{ login_ttl }} minutes.
-      </p>
+      {% if step == 'code' %}
+        <h1>Enter your code.</h1>
+        <p class="lede">
+          We sent a six-digit code to <strong>{{ email }}</strong>. It expires in
+          {{ code_ttl }} minutes.
+        </p>
 
-      {% if sent %}
-        <p class="form-message ok" role="status">If that address can receive mail, a sign-in link is on its way.</p>
-      {% endif %}
-      {% if error %}
-        <p class="form-message bad" role="alert">{{ error }}</p>
-      {% endif %}
+        {% if error %}
+          <p class="form-message bad" role="alert">{{ error }}</p>
+        {% endif %}
 
-      <form action="/login" method="post" novalidate>
-        <div class="signup">
-          <div class="fields">
-            <input type="email" name="email" value="{{ email }}" autocomplete="email"
-                   inputmode="email" placeholder="you@company.com" aria-label="Email address"
-                   required maxlength="254">
-            <button type="submit">Send link</button>
+        <form action="/login/code" method="post" novalidate>
+          <input type="hidden" name="token" value="{{ pending_token }}">
+          <input type="hidden" name="email" value="{{ email }}">
+          <div class="signup">
+            <div class="fields">
+              <input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}"
+                     autocomplete="one-time-code" placeholder="000000" aria-label="Six-digit code"
+                     maxlength="6" required autofocus>
+              <button type="submit">Sign in</button>
+            </div>
+            <div class="hp" aria-hidden="true">
+              <label for="company-hp">Company</label>
+              <input id="company-hp" name="company" type="text" tabindex="-1" autocomplete="off">
+            </div>
           </div>
-          <div class="hp" aria-hidden="true">
-            <label for="company-hp">Company</label>
-            <input id="company-hp" name="company" type="text" tabindex="-1" autocomplete="off">
-          </div>
-          <p class="fine">
-            No password. The link opens a page where you can see your
-            subscription status and unsubscribe. Read the
-            <a href="/privacy">privacy policy</a>.
-          </p>
-        </div>
-      </form>
+        </form>
 
-      <p class="fine">Not subscribed yet? <a href="/#subscribe">Subscribe first</a>.</p>
+        <p class="fine">
+          Wrong address? <a href="/login">Start again</a>. No password is stored.
+        </p>
+      {% else %}
+        <h1>Sign in by email.</h1>
+        <p class="lede">
+          Enter the address you subscribed with. We will send a six-digit code.
+          No password, no sign-in link.
+        </p>
+
+        {% if error %}
+          <p class="form-message bad" role="alert">{{ error }}</p>
+        {% endif %}
+
+        <form action="/login" method="post" novalidate>
+          <div class="signup">
+            <div class="fields">
+              <input type="email" name="email" value="{{ email }}" autocomplete="email"
+                     inputmode="email" placeholder="you@company.com" aria-label="Email address"
+                     required maxlength="254">
+              <button type="submit">Send code</button>
+            </div>
+            <div class="hp" aria-hidden="true">
+              <label for="company-hp">Company</label>
+              <input id="company-hp" name="company" type="text" tabindex="-1" autocomplete="off">
+            </div>
+            <p class="fine">
+              The code opens a page where you can see your subscription status and
+              unsubscribe. Read the <a href="/privacy">privacy policy</a>.
+            </p>
+          </div>
+        </form>
+
+        <p class="fine">Not subscribed yet? <a href="/#subscribe">Subscribe first</a>.</p>
+      {% endif %}
     </div>
   </section>
 {% endblock %}

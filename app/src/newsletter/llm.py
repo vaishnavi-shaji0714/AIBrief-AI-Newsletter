@@ -104,6 +104,7 @@ class LLM:
         self.model = settings.llm_model
         self.timeout = settings.llm_timeout_seconds
         self.max_retries = max(0, settings.llm_max_retries)
+        self.max_tokens = max(256, settings.llm_max_tokens)
 
     def chat(
         self,
@@ -112,6 +113,7 @@ class LLM:
         *,
         json_mode: bool = False,
         temperature: float = 0.4,
+        max_tokens: int | None = None,
     ) -> str:
         payload: dict = {
             "model": self.model,
@@ -120,6 +122,7 @@ class LLM:
                 {"role": "user", "content": user},
             ],
             "temperature": temperature,
+            "max_tokens": max_tokens or self.max_tokens,
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
@@ -202,7 +205,21 @@ class LLM:
         user: str,
         *,
         temperature: float = 0.4,
+        max_tokens: int | None = None,
     ) -> dict:
-        return _parse_json(
-            self.chat(system, user, json_mode=True, temperature=temperature)
-        )
+        last_error: LLMError | None = None
+        for attempt in range(2):
+            text = self.chat(
+                system,
+                user,
+                json_mode=True,
+                temperature=max(0.1, temperature - 0.1 * attempt),
+                max_tokens=max_tokens,
+            )
+            try:
+                return _parse_json(text)
+            except LLMError as exc:
+                last_error = exc
+                if attempt == 0:
+                    log.warning("Model returned invalid JSON; retrying once: %s", exc)
+        raise last_error or LLMError("Model returned invalid JSON")

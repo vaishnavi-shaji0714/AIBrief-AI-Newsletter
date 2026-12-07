@@ -4,10 +4,10 @@
   <article class="wrap policy">
     <p class="eyebrow">Privacy</p>
     <h1>Privacy policy</h1>
-    <p class="updated">Last updated: 4 December 2026</p>
+    <p class="updated">Last updated: 7 December 2026</p>
 
     <p>
-      The AI Brief for Developers is a daily email newsletter. This page explains
+      The AI Brief for Developers is an email newsletter. This page explains
       what data is collected, why, and how to get it removed.
     </p>
 
@@ -19,19 +19,19 @@
 
     <h2>What is collected</h2>
     <ul>
-      <li><strong>Email address</strong> — required to send the newsletter, confirm your subscription, and sign you in by magic link.</li>
+      <li><strong>Email address</strong> — required to send the newsletter, confirm your subscription, and send your sign-in code.</li>
       <li><strong>First name</strong> — optional; used only to address the email.</li>
       <li><strong>Subscription status</strong> — whether you are pending, confirmed, or unsubscribed.</li>
       <li><strong>Delivery and engagement data</strong> — the mailing tool may record whether an email was delivered, opened, or clicked, to keep the list healthy and fix delivery problems.</li>
       <li><strong>Abuse-prevention data</strong> — the sign-up and sign-in endpoints store a one-way hash of your IP address and email address, not the raw values, to rate-limit spam.</li>
-      <li><strong>Session cookie</strong> — set only after you use a sign-in link. It contains your email address and an expiry time, signed with a server secret. It is not used for advertising or analytics.</li>
+      <li><strong>Session cookie</strong> — set only after you enter a valid sign-in code. It contains your email address and an expiry time, signed with a server secret. It is not used for advertising or analytics.</li>
     </ul>
 
     <h2>Why it is collected</h2>
     <ul>
       <li>To send the newsletter you asked for.</li>
       <li>To confirm your subscription with double opt-in.</li>
-      <li>To sign you in when you request a magic link.</li>
+      <li>To send a one-time code when you sign in.</li>
       <li>To honour unsubscribes and deletion requests.</li>
       <li>To prevent abuse of the sign-up and sign-in forms and measure basic delivery health.</li>
     </ul>
@@ -45,7 +45,7 @@
     <h2>Who processes it</h2>
     <ul>
       <li><strong>listmonk</strong> — the self-hosted mailing list tool that stores subscribers and sends campaigns.</li>
-      <li><strong>Amazon SES</strong> — the email delivery provider.</li>
+      <li><strong>An SMTP email provider</strong> — delivers transactional mail and campaigns. The owner configures the provider; it receives the recipient address and message.</li>
       <li><strong>The newsletter server</strong> — hosts the application and database.</li>
     </ul>
     <p>Your data is not sold, rented, or shared for advertising.</p>
@@ -67,9 +67,9 @@
     <h2>Cookies and tracking on this site</h2>
     <p>
       This website uses no analytics, advertising cookies, or third-party
-      scripts. The only cookie is the signed session cookie set after you use a
-      sign-in link. It expires after {{ session_days }} days or when you sign
-      out. The sign-up form sends only the email address, optional first name,
+      scripts. The only cookie is the signed session cookie set after you enter
+      a valid sign-in code. It expires after {{ session_days }} days or when you
+      sign out. The sign-up form sends only the email address, optional first name,
       and a hidden spam trap field to the newsletter server. Email engagement
       tracking, if enabled in the mailing tool, is described above.
     </p>

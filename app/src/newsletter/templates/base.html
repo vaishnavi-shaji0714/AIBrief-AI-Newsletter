@@ -87,9 +87,33 @@
     .toolbar { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
     .toolbar a { font-size: 13px; }
     code { background: #f1f2f4; padding: 1px 5px; border-radius: 5px; font-size: 13px; }
+    .admin-header { background: var(--paper); border-bottom: 1px solid var(--line); }
+    .admin-inner { max-width: 980px; margin: 0 auto; padding: 0 20px; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 52px; }
+    .admin-brand { font-weight: 700; color: var(--ink); text-decoration: none; }
+    .admin-brand span { color: var(--muted); font-weight: 500; font-size: 13px; }
+    .admin-nav { display: flex; flex-wrap: wrap; gap: 4px; }
+    .admin-nav a { color: var(--muted); text-decoration: none; font-size: 13px; padding: 6px 9px; border-radius: 7px; }
+    .admin-nav a:hover { background: #f1f2f4; color: var(--ink); }
+    .admin-nav a[aria-current="page"] { background: var(--ink); color: #fff; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
+    .tab { text-decoration: none; color: var(--muted); border: 1px solid var(--line); background: var(--paper); border-radius: 999px; padding: 6px 12px; font-size: 13px; }
+    .tab[aria-current="page"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+    .tab .count { opacity: .7; margin-left: 4px; }
   </style>
 </head>
 <body>
+  <header class="admin-header">
+    <div class="admin-inner">
+      <a class="admin-brand" href="/review">The AI Brief <span>review</span></a>
+      <nav class="admin-nav" aria-label="Review">
+        <a href="/review?status=draft"{% if status_filter == 'draft' %} aria-current="page"{% endif %}>Drafts</a>
+        <a href="/review?status=approved"{% if status_filter == 'approved' %} aria-current="page"{% endif %}>Approved</a>
+        <a href="/review?status=sent"{% if status_filter == 'sent' %} aria-current="page"{% endif %}>Sent</a>
+        <a href="/review?status=all"{% if status_filter == 'all' %} aria-current="page"{% endif %}>All</a>
+        <a href="/" target="_blank" rel="noopener">Open site</a>
+      </nav>
+    </div>
+  </header>
   <main class="wrap">
     {% block body %}{% endblock %}
   </main>

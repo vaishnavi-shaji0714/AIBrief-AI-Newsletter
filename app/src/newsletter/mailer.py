@@ -202,30 +202,30 @@ def _smtp_send(settings: Settings, message: EmailMessage) -> None:
             smtp.close()
 
 
-def send_login_email(settings: Settings, *, to_email: str, link: str) -> str:
-    """Send the passwordless sign-in link. Transactional, not a campaign."""
+def send_login_code(settings: Settings, *, to_email: str, code: str) -> str:
+    """Send the six-digit reader sign-in code. Transactional, not a campaign."""
     if not settings.smtp_host:
         raise RuntimeError("SMTP_HOST is not configured")
     if not to_email:
         raise RuntimeError("No recipient email configured")
 
-    subject = "Sign in to The AI Brief"
+    subject = "Your AI Brief sign-in code"
     text = (
-        "Use this link to sign in to The AI Brief for Developers:\n\n"
-        f"{link}\n\n"
-        "The link expires in "
-        f"{settings.login_link_ttl_minutes} minutes. "
-        "If you did not request it, ignore this email."
+        "Your sign-in code for The AI Brief for Developers is:\n\n"
+        f"{code}\n\n"
+        "It expires in "
+        f"{settings.login_code_ttl_minutes} minutes. "
+        "If you did not request it, ignore this email. Nothing changes."
     )
-    escaped_link = html.escape(link, quote=True)
+    escaped_code = html.escape(code)
     html_body = f"""<!doctype html>
 <html lang="en">
 <body style="margin:0;padding:24px;background:#f6f6f4">
   <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;font-size:16px;line-height:1.55;color:#222;max-width:520px;margin:0 auto;background:#fff;padding:28px;border-radius:12px">
     <p style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#666;margin:0 0 18px">The AI Brief for Developers</p>
     <h1 style="font-size:22px;margin:0 0 12px">Sign in</h1>
-    <p style="margin:0 0 20px">Use the button below to open your account. The link expires in {settings.login_link_ttl_minutes} minutes.</p>
-    <p style="margin:0 0 20px"><a href="{escaped_link}" style="display:inline-block;background:#1f6b4a;color:#fff;padding:12px 18px;border-radius:999px;text-decoration:none;font-weight:700">Sign in</a></p>
+    <p style="margin:0 0 20px">Enter this code on the sign-in page. It expires in {settings.login_code_ttl_minutes} minutes.</p>
+    <p style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:.18em;margin:0 0 20px;color:#1f6b4a">{escaped_code}</p>
     <p style="font-size:13px;color:#777;margin:0">If you did not request this, ignore this email. Nothing changes.</p>
   </div>
 </body>
@@ -241,7 +241,7 @@ def send_login_email(settings: Settings, *, to_email: str, link: str) -> str:
     message.set_content(text)
     message.add_alternative(html_body, subtype="html")
     _smtp_send(settings, message)
-    log.info("Sent sign-in email to %s", to_email)
+    log.info("Sent sign-in code to %s", to_email)
     return str(message["Message-ID"])
 
 

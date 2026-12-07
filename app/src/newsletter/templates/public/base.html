@@ -43,7 +43,8 @@
         <span class="brand-text">The AI Brief<small>for Developers</small></span>
       </a>
       <nav class="site-nav" aria-label="Main">
-        <a href="/archive"{% if request.url.path.startswith('/archive') %} aria-current="page"{% endif %}>Issues</a>
+        <a href="/latest"{% if request.url.path.startswith('/archive/') %} aria-current="page"{% endif %}>Latest</a>
+        <a href="/archive"{% if request.url.path in ['/archive', '/articles'] %} aria-current="page"{% endif %}>Articles</a>
         <a href="/about"{% if request.url.path == '/about' %} aria-current="page"{% endif %}>About</a>
         <a href="/how"{% if request.url.path == '/how' %} aria-current="page"{% endif %}>How it is made</a>
         <a href="/search"{% if request.url.path == '/search' %} aria-current="page"{% endif %}>Search</a>
@@ -67,10 +68,11 @@
     <div class="wrap footer-top">
       <div>
         <p class="footer-brand">The AI Brief for Developers</p>
-        <p class="fine">A daily newsletter about what changed in AI and what it means for people who build software. Agents collect, research, and draft. {{ owner_name }} reads and approves every issue before it is sent.</p>
+        <p class="fine">An email newsletter about what changed in AI and what it means for people who build software. Agents collect, research, and draft. {{ owner_name }} reads and approves every issue before it is sent.</p>
       </div>
       <nav class="footer-nav" aria-label="Footer">
-        <a href="/archive">Issues</a>
+        <a href="/latest">Latest</a>
+        <a href="/archive">Articles</a>
         <a href="/about">About</a>
         <a href="/how">How it is made</a>
         <a href="/search">Search</a>

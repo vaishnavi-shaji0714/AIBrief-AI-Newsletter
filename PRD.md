@@ -1,6 +1,6 @@
 # PRD — The AI Brief for Developers
 
-**Product:** Agent-written daily newsletter with human approval
+**Product:** Agent-written AI newsletter with human approval
 **Owner:** Vaishnavi Thekkekkara
 **Topic:** Artificial Intelligence (AI), with a developer's lens
 **Status:** v2 — implemented, pending production credentials and deployment
@@ -11,7 +11,7 @@
 
 ## 1. Overview
 
-The AI Brief for Developers sends one short email a day about what changed in AI and what it means for people who build software. AI agents collect news, pick stories, research the sources, write a draft, and critique it. Vaishnavi reads every draft and approves it before anything is sent.
+The AI Brief for Developers sends one short email when a new issue is ready about what changed in AI and what it means for people who build software. AI agents collect news, pick stories, research the sources, write a draft, and critique it. Vaishnavi reads every draft and approves it before anything is sent. There is no fixed send hour and no approval deadline.
 
 Rules that matter are enforced by code, not only requested in prompts:
 
@@ -28,7 +28,7 @@ A software developer has too much AI news to follow and no time to filter it. Ex
 
 ### Goals
 
-- Deliver one issue per day that takes about four minutes to read.
+- Deliver one issue at a time that takes about four minutes to read.
 - Cover three or four stories per issue, each with **Why it matters** and **What you can take from this**.
 - Link every claim to a source an agent actually opened.
 - Keep a human on the send button: nothing goes out without approval.
@@ -81,7 +81,7 @@ A software developer has too much AI news to follow and no time to filter it. Ex
 | F4 | Link check: every link must load, and only pages an agent opened may be cited. | Must |
 | F5 | Style check: code flags banned words, first person, emoji, and explaining terms the reader already knows. | Should |
 | F6 | Review page: edit, preview, send a test to the owner, and approve. | Must |
-| F7 | Approval is the only path to sending. Unapproved drafts are discarded at 07:45 IST. | Must |
+| F7 | Approval is the only path to sending. Drafts do not expire, and the owner can approve at any time. | Must |
 | F8 | Practice mode sends only to the owner. | Must |
 | F9 | Sign-up form with double opt-in (confirm email, one click), plus working unsubscribe. | Must |
 | F10 | Welcome email and a public privacy page. | Must |
@@ -101,7 +101,7 @@ Each step has one small, clear job. The first version uses a single model in all
 | 5 Review | Model critiques; writer fixes flagged notes | Style check |
 | 6 Final checks | Links load, sources were opened | Code |
 | 7 Human review | Owner edits and approves | Approve button |
-| 8 Send | Approved issue goes to the confirmed list at 08:00 IST | Approval record + send log |
+| 8 Send | Approved issue goes to the confirmed list immediately | Approval record + send log |
 | 9 Publish | Sent live issue appears in the public archive and RSS feed | Status + channel filter |
 
 ## 8. Technical requirements
@@ -110,10 +110,10 @@ Each step has one small, clear job. The first version uses a single model in all
 - No public ports except the web server. Only reader pages (sign-up, confirm, unsubscribe) are public; the list tool's admin screen is never public. listmonk is reachable on `127.0.0.1:9000` only, for an SSH tunnel during setup.
 - All secrets in `.env`, never in the repo. `.env.example` contains names only.
 - Agents get a restricted database account and cannot reach the mailing tool.
-- Email via Amazon SES on the newsletter domain, with SPF, DKIM, and DMARC passing; SES production access granted (out of sandbox).
+- Email via an SMTP provider on the newsletter domain, with SPF, DKIM, and DMARC passing. Amazon SES or Resend is recommended for production; Gmail SMTP is for local testing.
 - Website is served by the app: the home page, archive, issue pages, RSS feed, and sitemap are rendered from sent live issues in the database. Only the sign-up form writes data.
 - One OpenAI-compatible chat model, configured by environment variables (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`) so the vendor can be changed without code changes.
-- Time zone: Asia/Kolkata. The pipeline runs at 05:30, the owner approves by 07:30, unapproved drafts are discarded at 07:45, and approved issues send at 08:00.
+- Time zone: Asia/Kolkata. The pipeline drafts at 05:30. The owner reviews and approves whenever they are ready; approval sends immediately. Drafts never expire.
 
 ## 9. Guardrails (never hand over)
 
@@ -177,7 +177,7 @@ Each step has one small, clear job. The first version uses a single model in all
 | Which topic and reader? | AI for software developers; sentence above. |
 | Which five RSS feeds? | OpenAI News, Google AI Blog, Hugging Face Blog, Simon Willison's Weblog, TechCrunch AI. |
 | Which model and plan? | One OpenAI-compatible chat model, chosen at install; everything is configured by env vars. Start on a mid-tier paid plan with enough daily quota. |
-| Send time and approval cut-off? | Pipeline 05:30 IST; approval cut-off 07:30 IST; discard 07:45 IST; send 08:00 IST, daily. |
+| Send time and approval cut-off? | Pipeline drafts 05:30 IST. No cut-off, no discard time, no fixed send hour: approval sends immediately, at any time. |
 | Domain and sender? | `aibrief.dev` (confirm availability and buy before Day 2); sender `Vaishnavi Thekkekkara <vaishnavi@aibrief.dev>`. |
 | Launch subscriber target? | 25 confirmed subscribers. |
 
@@ -207,9 +207,10 @@ unchanged: an issue still needs an approval row written by the owner.
 
 ### 16.2 Reader email login
 
-- Passwordless sign-in by email magic link. No password is stored.
-- A short-lived signed link is emailed; a longer-lived signed cookie keeps the
-  reader signed in. Rotating `SESSION_SECRET` signs everyone out.
+- Passwordless sign-in by email code. No password is stored.
+- A six-digit code and a signed token are emailed; entering the code sets a
+  longer-lived signed cookie. Rotating `SESSION_SECRET` invalidates every code
+  and signs everyone out.
 - `/account` shows the signed-in address, subscription status, and an
   unsubscribe button. Unsubscribe calls the listmonk API.
 - Sign-in and sign-up are rate-limited and use a honeypot. Responses do not
@@ -252,9 +253,9 @@ Tools:
 | `subscribe_email` | Add an address to the double opt-in list. | No |
 
 There is deliberately no `send` or `approve` tool. The MCP response for a new
-draft includes the owner review URL. The owner reads the draft, approves it,
-and the existing scheduler sends it. A draft without an approval row cannot
-pass the send path.
+draft includes the owner review URL. The owner reads the draft and approves it;
+approval sends immediately and writes the approval row. A draft without an
+approval row cannot pass the send path.
 
 ### 16.6 v2 non-goals
 
@@ -263,4 +264,4 @@ pass the send path.
 - Any send without owner approval.
 - Off-server backups. This remains a tracked to-do; the local nightly backup is
   unchanged.
-- Google, GitHub, or Apple OAuth. Email magic links are the v1 login path.
+- Google, GitHub, or Apple OAuth. Email sign-in codes are the v1 login path.

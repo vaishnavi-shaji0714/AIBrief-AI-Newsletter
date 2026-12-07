@@ -5,6 +5,8 @@ from datetime import date, datetime, timezone
 import pytest
 
 from newsletter.checks.schema_check import schema_errors, validate_issue
+from newsletter.config import Settings
+from newsletter.pipeline import _fit_text, _normalise
 
 
 def story(
@@ -98,3 +100,47 @@ def test_extra_field_is_rejected() -> None:
         issue(stories=[bad, story("b", "https://example.com/b"), story("c", "https://example.com/c")])
     )
     assert any("clickbait" in error for error in errors)
+
+
+def test_normalise_unwraps_a_repair_wrapper() -> None:
+    normalised = _normalise(
+        {"draft": {"subject": "A subject"}, "research": []},
+        date(2026, 12, 7),
+        Settings(llm_model="test-model"),
+    )
+    assert normalised["subject"] == "A subject"
+    assert normalised["issue_date"] == "2026-12-07"
+
+
+def test_fit_text_prefers_a_sentence_boundary() -> None:
+    text = ("A sentence. " * 60).strip()
+    fitted = _fit_text(text, 120)
+    assert len(fitted) <= 120
+    assert fitted.endswith(".")
+
+
+def test_long_fields_are_trimmed_before_schema_check() -> None:
+    normalised = _normalise(
+        {
+            "subject": "x" * 90,
+            "preheader": "y" * 130,
+            "intro": "z" * 600,
+            "stories": [
+                {
+                    "id": "one",
+                    "headline": "h" * 100,
+                    "body": "b" * 950,
+                    "why": "w" * 330,
+                    "take": "t" * 250,
+                    "source_url": "https://example.com/a",
+                    "source_title": "s" * 150,
+                }
+            ],
+        },
+        date(2026, 12, 7),
+        Settings(llm_model="test-model"),
+    )
+    assert len(normalised["subject"]) == 80
+    assert len(normalised["preheader"]) == 120
+    assert len(normalised["intro"]) == 500
+    assert len(normalised["stories"][0]["why"]) == 320

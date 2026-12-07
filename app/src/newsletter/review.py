@@ -20,7 +20,6 @@ from newsletter.checks.style_check import check_style, format_violations
 from newsletter.config import get_settings
 from newsletter.db import close_pools, connection, init_pool
 from newsletter.mailer import render_email_document, render_issue_fragment
-from newsletter.pipeline import discard_expired
 from newsletter.public_site import router as public_router
 from newsletter.reader import router as reader_router
 from newsletter.scheduler import shutdown_scheduler, start_scheduler
@@ -31,6 +30,7 @@ from newsletter.sending import (
     issue_from_row,
     load_issue,
     load_opened_pages,
+    send_issue,
     send_test,
     withdraw_issue,
 )
@@ -171,22 +171,49 @@ def healthz() -> dict:
 def review_index(
     request: Request, _: str = Depends(require_owner)
 ) -> HTMLResponse:
+    status_filter = request.query_params.get("status", "all")
+    if status_filter not in {"all", "draft", "approved", "sent", "discarded"}:
+        status_filter = "all"
+
     with connection("app") as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
-                SELECT id, issue_date, channel, status, subject, created_at,
-                       discard_at, sent_at, send_error
-                FROM issues
-                ORDER BY created_at DESC
-                LIMIT 30
-                """
+                "SELECT status, count(*) AS n FROM issues GROUP BY status"
             )
+            counts = {str(row["status"]): int(row["n"]) for row in cur.fetchall()}
+            if status_filter == "all":
+                cur.execute(
+                    """
+                    SELECT id, issue_date, channel, status, subject, created_at,
+                           approved_at, sent_at, send_error
+                    FROM issues
+                    ORDER BY created_at DESC
+                    LIMIT 100
+                    """
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, issue_date, channel, status, subject, created_at,
+                           approved_at, sent_at, send_error
+                    FROM issues
+                    WHERE status = %s
+                    ORDER BY created_at DESC
+                    LIMIT 100
+                    """,
+                    (status_filter,),
+                )
             rows = cur.fetchall()
+    counts["all"] = sum(counts.values())
     return TEMPLATES.TemplateResponse(
         request,
         "review_list.html",
-        {"rows": rows, "notice": request.query_params.get("notice")},
+        {
+            "rows": rows,
+            "notice": request.query_params.get("notice"),
+            "status_filter": status_filter,
+            "counts": counts,
+        },
     )
 
 
@@ -240,6 +267,7 @@ def review_detail(
             **detail,
             "notice": request.query_params.get("notice"),
             "form_error": None,
+            "status_filter": detail["row"]["status"],
         },
     )
 
@@ -302,6 +330,7 @@ async def review_edit(
                 **detail,
                 "notice": None,
                 "form_error": "; ".join(errors[:8]),
+                "status_filter": detail["row"]["status"],
             },
             status_code=400,
         )
@@ -352,16 +381,36 @@ def review_approve(
     try:
         result = approve_issue(issue_id)
         if result.get("sent"):
-            message = "Approved and sent to the owner (practice mode)."
+            message = "Approved and sent."
         elif result.get("send_error"):
-            message = f"Approved, but the practice send failed: {result['send_error']}"
+            message = f"Approved, but sending failed: {result['send_error']}"
         else:
-            message = "Approved. The live issue will send at the configured time."
+            message = "Approved. Send it when you are ready."
     except ApprovalError as exc:
         message = f"Cannot approve: {exc}"
     except Exception as exc:
         log.exception("Approval failed")
         message = f"Approval failed: {exc}"
+    return _notice_redirect(issue_id, message)
+
+
+@app.post("/review/{issue_id}/send")
+def review_send(
+    request: Request,
+    issue_id: str,
+    _: str = Depends(require_owner),
+) -> RedirectResponse:
+    require_same_origin(request)
+    try:
+        sent = send_issue(issue_id)
+        message = (
+            "Sent to subscribers."
+            if sent
+            else "Nothing was sent. Check the last send error, then try again."
+        )
+    except Exception as exc:
+        log.exception("Send now failed")
+        message = f"Send failed: {exc}"
     return _notice_redirect(issue_id, message)
 
 

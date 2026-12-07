@@ -9,9 +9,9 @@ Launch: 10 December 2026
 | Decision | Value |
 | --- | --- |
 | Reader | A software developer who wants AI news without jargon or hype. |
-| Cadence | One issue per day, 3–4 stories, about four minutes. |
-| Send time | 08:00 Asia/Kolkata. |
-| Approval cut-off | 07:30 IST; unapproved drafts are discarded at 07:45. |
+| Cadence | One issue at a time, 3–4 stories, about four minutes. |
+| Send time | Immediately when the owner approves. No fixed send hour. |
+| Approval cut-off | None. Drafts do not expire. |
 | Practice mode | On until launch. Sends only to the owner's inbox. |
 | Sender | Vaishnavi Thekkekkara `<vaishnavi@aibrief.dev>` (domain to confirm). |
 | Voice | Direct, calm, specific; no first person, no hype, no emoji. |
@@ -24,8 +24,8 @@ Launch: 10 December 2026
 | App + review UI | Python 3.12, FastAPI, Jinja2 | Small surface, easy to test, server-rendered review page. |
 | Scheduler | APScheduler (in the app container) | One container, no external cron service. |
 | Database | PostgreSQL 16 | Same database engine listmonk already needs. |
-| Mailing list | listmonk | Double opt-in, unsubscribe, campaign sending, SES SMTP. |
-| Email | Amazon SES | Deliverability on the owned domain. |
+| Mailing list | listmonk | Double opt-in, unsubscribe, campaign sending. |
+| Email | Any SMTP provider | SES or Resend with a verified domain for production; Gmail for local testing. |
 | Edge | Caddy 2 | TLS, static files, path-based proxying. |
 | Model | One OpenAI-compatible chat model | Vendor-neutral; configured by env vars. |
 
@@ -34,7 +34,7 @@ Launch: 10 December 2026
 ```
 internet
    |
- Caddy (80/443)  ── /, /archive/*, /latest, /rss.xml, /feed.json, /llms.txt,
+ Caddy (80/443)  ── /, /archive/*, /articles, /latest, /rss.xml, /feed.json, /llms.txt,
    |                 /sitemap.xml, /robots.txt, /privacy, /about, /how,
    |                 /search, /login*, /account*, /logout, /static/*, /api/*,
    |                 /mcp*, /review*  ──> app:8000
@@ -63,7 +63,7 @@ internet
 5. **Review**: model critiques against the reader rules; writer gets one rewrite attempt with the notes.
 6. **Final checks**: schema, style, provenance, and live link check. Any failure aborts the draft; nothing reaches the review page.
 7. **Human review**: owner edits, previews, sends a test email, approves, or discards.
-8. **Send**: practice mode emails the owner immediately. Live mode marks the issue approved and the send job starts the listmonk campaign when the 08:00 window opens.
+8. **Send**: approval writes the approval row and sends immediately. Practice mode emails the owner; live mode starts the listmonk campaign to confirmed subscribers.
 9. **Publish**: once a live issue is sent, it appears on the public home page, archive, issue pages, RSS, and sitemap. Practice issues are never published.
 
 ## Security decisions
@@ -73,7 +73,7 @@ internet
 - Sign-up has a honeypot field and returns the same message whether or not an address exists.
 - The agent database role has no access to subscribers, approvals, or send logs; subscriber data stays in listmonk.
 - Sign-up calls listmonk with `preconfirm_subscriptions=false`, so double opt-in is enforced by listmonk.
-- Emails are sent through listmonk in live mode; test emails use SES SMTP directly.
+- Emails are sent through listmonk in live mode; test emails and sign-in codes use the configured SMTP provider directly.
 - Nightly `pg_dump` with 14-day retention. Off-server copy is a known to-do.
 
 ## What is deliberately not built
@@ -88,15 +88,15 @@ internet
 | Theme | CSS variables for light/dark, `data-theme` on `<html>`, `localStorage`, OS preference on first visit. |
 | Search | `ILIKE` over subject, preheader, intro, and `stories::text`. `%`, `_`, and `\` are escaped. |
 | Machine files | `.md` and `.json` per issue, `/feed.json`, `/llms.txt`, `/rss.xml`, `/sitemap.xml`. |
-| Reader login | Signed email magic link + signed session cookie. Stateless; no auth table. |
-| Login limits | In-memory per-IP and per-email limits. The app runs one Uvicorn worker, so this is sufficient. |
+| Reader login | Signed email code token (six digits) + signed session cookie. Stateless; no auth table. |
+| Login limits | In-memory per-IP, per-email, and per-token limits. The app runs one Uvicorn worker, so this is sufficient. |
 | Session cookie | `HttpOnly`, `SameSite=Lax`, `Secure` when the request is HTTPS. |
 | Account page | Reads subscription status from listmonk; unsubscribe patches the subscriber to `disabled`. |
 | Sharing | X and LinkedIn intents, copy-link, and native Web Share API. No third-party scripts. |
 
-`SESSION_SECRET` signs both the login link and the session cookie. Rotating it
-invalidates every outstanding link and session. `LOGIN_LINK_TTL_MINUTES` and
-`SESSION_TTL_DAYS` control the lifetimes.
+`SESSION_SECRET` signs both the login code token and the session cookie.
+Rotating it invalidates every outstanding code and session. `LOGIN_CODE_TTL_MINUTES`
+and `SESSION_TTL_DAYS` control the lifetimes.
 
 ## v2 MCP
 

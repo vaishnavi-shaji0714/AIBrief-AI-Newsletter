@@ -4,7 +4,7 @@
   <div class="top">
     <div>
       <h1>Review queue</h1>
-      <div class="sub">The AI Brief for Developers · nothing sends without approval</div>
+      <div class="sub">Nothing sends without approval. Drafts do not expire.</div>
     </div>
     <a href="/" style="font-size:13px">Open site</a>
   </div>
@@ -13,16 +13,26 @@
     <div class="banner ok">{{ notice }}</div>
   {% endif %}
 
+  <nav class="tabs" aria-label="Filter issues">
+    {% for value, label in [('all', 'All'), ('draft', 'Drafts'), ('approved', 'Approved'), ('sent', 'Sent'), ('discarded', 'Discarded')] %}
+      <a class="tab" href="/review?status={{ value }}"{% if status_filter == value %} aria-current="page"{% endif %}>
+        {{ label }} <span class="count">{{ counts.get(value, 0) }}</span>
+      </a>
+    {% endfor %}
+  </nav>
+
   <div class="card">
     {% if rows %}
       <table class="list">
         <thead>
           <tr>
-            <th>Date</th>
+            <th>Issue date</th>
             <th>Subject</th>
             <th>Status</th>
             <th>Mode</th>
-            <th>Discard</th>
+            <th>Created</th>
+            <th>Approved</th>
+            <th>Sent</th>
           </tr>
         </thead>
         <tbody>
@@ -32,13 +42,21 @@
               <td><a href="/review/{{ row.id }}">{{ row.subject }}</a></td>
               <td><span class="pill {{ row.status }}">{{ row.status }}</span></td>
               <td>{{ "practice" if row.channel == "practice" else "live" }}</td>
-              <td>{{ row.discard_at.strftime("%d %b %H:%M") }}</td>
+              <td>{{ row.created_at.strftime("%d %b, %H:%M") }}</td>
+              <td>{% if row.approved_at %}{{ row.approved_at.strftime("%d %b, %H:%M") }}{% else %}—{% endif %}</td>
+              <td>{% if row.sent_at %}{{ row.sent_at.strftime("%d %b, %H:%M") }}{% else %}—{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
       </table>
     {% else %}
-      <div class="empty">No drafts yet. Run <code>python -m newsletter.cli draft</code> to create one.</div>
+      <div class="empty">
+        {% if status_filter == 'draft' %}
+          No drafts. Run <code>python -m newsletter.cli draft</code> to create one.
+        {% else %}
+          Nothing in this section yet.
+        {% endif %}
+      </div>
     {% endif %}
   </div>
 {% endblock %}

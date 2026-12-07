@@ -359,6 +359,12 @@ def latest() -> RedirectResponse:
     )
 
 
+@router.get("/articles")
+def articles() -> RedirectResponse:
+    """Short, memorable alias for the published archive."""
+    return RedirectResponse("/archive", status_code=307)
+
+
 @router.get("/about", response_class=HTMLResponse)
 def about(request: Request) -> HTMLResponse:
     settings = get_settings()
@@ -562,8 +568,8 @@ def rss() -> Response:
     items = []
     for row in rows:
         link = f"{base}/archive/{row['issue_date'].isoformat()}"
-        published = datetime.combine(
-            row["issue_date"], time(settings.send_hour, 0), tzinfo=settings.tzinfo
+        published = row["sent_at"] or datetime.combine(
+            row["issue_date"], time(12, 0), tzinfo=settings.tzinfo
         )
         items.append(
             "<item>"
@@ -597,8 +603,8 @@ def json_feed() -> Response:
     items = []
     for row in rows:
         link = f"{base}/archive/{row['issue_date'].isoformat()}"
-        published = datetime.combine(
-            row["issue_date"], time(settings.send_hour, 0), tzinfo=settings.tzinfo
+        published = row["sent_at"] or datetime.combine(
+            row["issue_date"], time(12, 0), tzinfo=settings.tzinfo
         )
         items.append(
             {

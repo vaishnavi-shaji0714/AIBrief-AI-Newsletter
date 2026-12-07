@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     llm_model: str = ""
     llm_timeout_seconds: int = 180
     llm_max_retries: int = 3
+    llm_max_tokens: int = 3072
     # Payload size knobs. Lower these for providers with a low tokens-per-minute
     # limit (for example Groq's free plan).
     llm_pick_limit: int = 120
@@ -51,11 +52,6 @@ class Settings(BaseSettings):
 
     pipeline_hour: int = 5
     pipeline_minute: int = 30
-    approval_cutoff_hour: int = 7
-    approval_cutoff_minute: int = 30
-    discard_hour: int = 7
-    discard_minute: int = 45
-    send_hour: int = 8
     practice_mode: bool = True
     enable_scheduler: bool = True
 
@@ -66,7 +62,7 @@ class Settings(BaseSettings):
     # `python -c "import secrets; print(secrets.token_hex(32))"`.
     session_secret: str = ""
     mcp_token: str = ""
-    login_link_ttl_minutes: int = 15
+    login_code_ttl_minutes: int = 10
     session_ttl_days: int = 30
 
     listmonk_url: str = "http://listmonk:9000"

@@ -5,7 +5,7 @@
     <div class="auth-card">
       <p class="eyebrow">Your account</p>
       <h1>Subscription.</h1>
-      <p class="lede">Signed in by email. No password is stored.</p>
+      <p class="lede">Signed in by email code. No password is stored.</p>
 
       {% if message %}
         <p class="form-message ok" role="status">{{ message }}</p>
@@ -24,7 +24,7 @@
       </div>
       <div class="account-row">
         <span class="account-label">Delivery</span>
-        <span class="account-value">One email a day at 08:00 IST</span>
+        <span class="account-value">When a new issue is approved</span>
       </div>
 
       {% if status == 'enabled' or status == 'unknown' %}
@@ -33,7 +33,7 @@
         </form>
         <p class="fine">Unsubscribe works immediately. You can subscribe again at any time.</p>
       {% elif status == 'disabled' %}
-        <p class="fine">This address is unsubscribed. <a href="/#subscribe">Subscribe again</a> if you want the daily email.</p>
+        <p class="fine">This address is unsubscribed. <a href="/#subscribe">Subscribe again</a> if you want the newsletter.</p>
       {% elif status == 'unavailable' %}
         <p class="fine">Subscription tools are not configured on this server. Email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> to change your subscription.</p>
       {% endif %}
