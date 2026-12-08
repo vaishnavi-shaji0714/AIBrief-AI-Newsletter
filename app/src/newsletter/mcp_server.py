@@ -1,4 +1,4 @@
-"""MCP server for The AI Brief for Developers.
+"""MCP server for The AI Brief.
 
 Tools can read published issues, search the archive, collect feeds, create a
 draft, and add a subscriber. They deliberately cannot send email: the send path
@@ -38,7 +38,7 @@ from newsletter.public_site import (
 
 log = logging.getLogger(__name__)
 
-mcp = MCPServer("The AI Brief for Developers")
+mcp = MCPServer("The AI Brief")
 
 _pools_ready = False
 

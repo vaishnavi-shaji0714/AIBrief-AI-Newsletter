@@ -111,9 +111,9 @@
         <h3 style="margin-top:0">Decision</h3>
         <p class="hint" style="margin-top:0">
           {% if row.channel == 'practice' %}
-            Practice mode: approval emails only the owner. Practice issues never appear on the public site.
+            Practice mode: approving publishes the issue on the site; Send emails only the owner.
           {% else %}
-            Live mode: approval sends to every confirmed subscriber immediately and publishes the issue on the site.
+            Live mode: approving publishes the issue on the site; Send emails every confirmed subscriber.
           {% endif %}
         </p>
 
@@ -123,14 +123,14 @@
           </form>
 
           {% if row.status == 'draft' %}
-            <form method="post" action="/review/{{ row.id }}/approve" onsubmit="return confirm('Approve and send this issue now? Approval is the only path to sending.');">
-              <button class="approve" type="submit">Approve{% if row.channel == 'practice' %} and send to owner{% else %} and send to subscribers{% endif %}</button>
+            <form method="post" action="/review/{{ row.id }}/approve" onsubmit="return confirm('Approve and publish this issue? Sending is a separate step.');">
+              <button class="approve" type="submit">Approve and publish</button>
             </form>
           {% endif %}
 
           {% if row.status == 'approved' and not row.sent_at %}
-            <form method="post" action="/review/{{ row.id }}/send" onsubmit="return confirm('Send this approved issue now?');">
-              <button class="approve" type="submit">Send now</button>
+            <form method="post" action="/review/{{ row.id }}/send" onsubmit="return confirm('Email this issue now? This cannot be undone.');">
+              <button class="approve" type="submit">Send to {{ "owner" if row.channel == "practice" else "subscribers" }}</button>
             </form>
           {% endif %}
 
@@ -147,16 +147,14 @@
           {% endif %}
         </div>
 
-        {% if row.status == 'approved' %}
-          <p class="hint">Approved but not sent yet. Use <strong>Send now</strong> to deliver it, or withdraw the approval.</p>
+        {% if row.status == 'draft' %}
+          <p class="hint">Approval publishes the issue on the site. Nothing is emailed until you click Send.</p>
+        {% elif row.status == 'approved' %}
+          <p class="hint">Approved and published on the site. Use <strong>Send</strong> to email it, or withdraw the approval.</p>
         {% elif row.status == 'sent' %}
           <p class="hint">
             This issue has been sent and is read-only.
-            {% if row.channel == 'live' %}
-              <a href="/archive/{{ issue.issue_date }}">View it on the public site</a>.
-            {% else %}
-              Practice issues are not published on the public site.
-            {% endif %}
+            <a href="/archive/{{ issue.issue_date }}">View it on the public site</a>.
           </p>
         {% elif row.status == 'discarded' %}
           <p class="hint">This issue was discarded. Generate a new draft instead.</p>

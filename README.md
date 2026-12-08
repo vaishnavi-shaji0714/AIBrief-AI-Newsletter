@@ -16,7 +16,7 @@ Vaishnavi Thekkekkara from the PRD in `PRD.md`.
 - Adds share actions for X, LinkedIn, copy-link, and the native Web Share API.
 - Generates RSS, JSON Feed, a sitemap, per-issue Markdown and JSON, and `/llms.txt`.
 - Runs an MCP server for reading the archive, collecting feeds, and creating drafts for human review.
-- Sends practice issues only to the owner. Live issues go through listmonk to confirmed subscribers as soon as the owner approves them.
+- Sends practice issues only to the owner. Live issues go through listmonk to confirmed subscribers when the owner clicks Send after approval.
 - Uses listmonk double opt-in, one-click unsubscribe, and any SMTP provider (SES, Resend, Gmail for testing).
 
 Read `PRD.md` for the product decisions and `SPEC.md` for the architecture.
@@ -220,7 +220,7 @@ Tools:
 | `subscribe_email` | Add an address to the double opt-in list. |
 
 `create_draft` returns a `review_url`. The owner opens that URL, reads the
-draft, and approves it. Approval sends the issue and writes the approval row.
+draft, and approves it. Approval publishes the issue and writes the approval row; Send emails it.
 There is no MCP tool that sends or approves an issue.
 
 ## 3. Finish listmonk setup
@@ -277,7 +277,7 @@ Then open `https://<NEWSLETTER_DOMAIN>/review` and log in with
 - edit and save the draft,
 - view the email preview,
 - send a test to `OWNER_EMAIL`,
-- approve and send (practice mode emails the owner; live mode emails subscribers and publishes the issue),
+- approve (publishes the issue on the site), then send (practice mode emails the owner; live mode emails subscribers),
 - discard.
 
 Drafts do not expire. There is no approval cut-off and no send window: approve
@@ -300,7 +300,7 @@ The in-app scheduler uses `Asia/Kolkata` (override with `TZ`):
 | --- | --- |
 | Every 2 hours | Collect feeds |
 | 05:30 | Pick, research, write, critique, check, save draft |
-| Every 5 minutes | Retry approved issues whose send failed (approval itself sends immediately) |
+| Every 5 minutes | Retry approved issues whose last send failed (a fresh approval waits for the Send button) |
 | 03:15 | Delete sign-up abuse hashes older than 90 days |
 
 Drafts never expire. You can review, approve, and send at any time.

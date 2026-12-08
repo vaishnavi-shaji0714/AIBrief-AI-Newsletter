@@ -49,7 +49,7 @@ internet
 - Only Caddy publishes host ports.
 - listmonk is bound to `127.0.0.1:9000` on the host for SSH-tunnel setup; `/admin` and `/api` are never proxied by Caddy.
 - The app serves the public website, archive, issue pages, RSS, sitemap, review UI, and sign-up API. The home page shows the latest sent issue instead of a static sample.
-- The public archive queries only `status = 'sent' AND channel = 'live'`. Practice issues and unsent drafts never appear.
+- The public archive queries `status IN ('approved', 'sent')`. An issue publishes as soon as the owner approves it; drafts and discarded issues do not appear.
 - The app has two database URLs: `DATABASE_URL` (read/write app role) and `AGENT_DATABASE_URL` (restricted agent role). The collector and pipeline use the agent role.
 - The agent role cannot read approvals, send logs, or listmonk's database. The app role owns subscriber-facing writes.
 - Secrets live in `.env`; `.env.example` documents names only.
@@ -63,7 +63,7 @@ internet
 5. **Review**: model critiques against the reader rules; writer gets one rewrite attempt with the notes.
 6. **Final checks**: schema, style, provenance, and live link check. Any failure aborts the draft; nothing reaches the review page.
 7. **Human review**: owner edits, previews, sends a test email, approves, or discards.
-8. **Send**: approval writes the approval row and sends immediately. Practice mode emails the owner; live mode starts the listmonk campaign to confirmed subscribers.
+8. **Approve**: writes the approval row, sets `status='approved'`, and publishes the issue. **Send**: sends only after approval. Practice mode emails the owner; live mode starts the listmonk campaign to confirmed subscribers.
 9. **Publish**: once a live issue is sent, it appears on the public home page, archive, issue pages, RSS, and sitemap. Practice issues are never published.
 
 ## Security decisions

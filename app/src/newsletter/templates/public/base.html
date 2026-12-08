@@ -6,6 +6,7 @@
   <title>{{ title }}</title>
   <meta name="description" content="{{ description }}">
   <meta name="color-scheme" content="light dark">
+  <meta name="application-name" content="{{ site_name }}">
   <link rel="canonical" href="{{ canonical }}">
   <meta property="og:type" content="{% block og_type %}website{% endblock %}">
   <meta property="og:site_name" content="{{ site_name }}">
@@ -17,6 +18,16 @@
   <link rel="alternate" type="application/rss+xml" title="{{ site_name }}" href="{{ site_url }}/rss.xml">
   <link rel="alternate" type="application/feed+json" title="{{ site_name }}" href="{{ site_url }}/feed.json">
   <link rel="stylesheet" href="/static/public.css">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      "name": {{ site_name|tojson }},
+      "alternateName": {{ (site_name ~ " newsletter")|tojson }},
+      "url": {{ (site_url ~ "/")|tojson }},
+      "description": {{ description|tojson }}
+    }
+  </script>
   <script>
     (function () {
       var theme = null;
@@ -40,7 +51,7 @@
             <path d="M5 18V9"/><path d="M12 18V5"/><path d="M19 18v-6"/>
           </svg>
         </span>
-        <span class="brand-text">The AI Brief<small>for Developers</small></span>
+        <span class="brand-text">{{ site_name }}</span>
       </a>
       <nav class="site-nav" aria-label="Main">
         <a href="/latest"{% if request.url.path.startswith('/archive/') %} aria-current="page"{% endif %}>Latest</a>
@@ -67,7 +78,7 @@
   <footer class="site-footer">
     <div class="wrap footer-top">
       <div>
-        <p class="footer-brand">The AI Brief for Developers</p>
+        <p class="footer-brand">{{ site_name }}</p>
         <p class="fine">An email newsletter about what changed in AI and what it means for people who build software. Agents collect, research, and draft. {{ owner_name }} reads and approves every issue before it is sent.</p>
       </div>
       <nav class="footer-nav" aria-label="Footer">

@@ -33,6 +33,7 @@
             <th>Created</th>
             <th>Approved</th>
             <th>Sent</th>
+            <th>Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -45,6 +46,29 @@
               <td>{{ row.created_at.strftime("%d %b, %H:%M") }}</td>
               <td>{% if row.approved_at %}{{ row.approved_at.strftime("%d %b, %H:%M") }}{% else %}—{% endif %}</td>
               <td>{% if row.sent_at %}{{ row.sent_at.strftime("%d %b, %H:%M") }}{% else %}—{% endif %}</td>
+              <td>
+                <div class="row-actions">
+                  <a href="/review/{{ row.id }}">Open</a>
+                  {% if row.status == 'draft' %}
+                    <form method="post" action="/review/{{ row.id }}/approve" onsubmit="return confirm('Approve and publish this issue? Sending is a separate step.');">
+                      <button class="approve" type="submit">Approve</button>
+                    </form>
+                    <form method="post" action="/review/{{ row.id }}/discard" onsubmit="return confirm('Discard this draft permanently?');">
+                      <button class="danger" type="submit">Discard</button>
+                    </form>
+                  {% elif row.status == 'approved' %}
+                    <form method="post" action="/review/{{ row.id }}/send" onsubmit="return confirm('Email this issue now? This cannot be undone.');">
+                      <button class="approve" type="submit">Send</button>
+                    </form>
+                    <form method="post" action="/review/{{ row.id }}/withdraw" onsubmit="return confirm('Withdraw this approval? The issue will not send.');">
+                      <button class="danger" type="submit">Withdraw</button>
+                    </form>
+                  {% elif row.status == 'sent' %}
+                    <a href="/archive/{{ row.issue_date }}">View</a>
+                  {% endif %}
+                </div>
+                {% if row.send_error %}<div class="send-error">{{ row.send_error }}</div>{% endif %}
+              </td>
             </tr>
           {% endfor %}
         </tbody>

@@ -85,39 +85,45 @@ def _record_send(
         )
 
 
-def _send_practice_now(settings: Settings, issue_id: str, row: dict) -> str:
+def _send_practice_now(
+    settings: Settings, conn, issue_id: str, row: dict
+) -> str:
+    """Send to the owner on the caller's connection.
+
+    It must not open a second connection: the caller holds `FOR UPDATE` on the
+    issue row, so a nested transaction would block on its own lock.
+    """
     issue = issue_from_row(row)
-    with connection("app") as conn:
-        message_id = send_smtp(
-            settings,
-            issue,
-            to_email=settings.owner_email,
-            kind="practice",
+    message_id = send_smtp(
+        settings,
+        issue,
+        to_email=settings.owner_email,
+        kind="practice",
+    )
+    _record_send(
+        conn,
+        issue_id,
+        kind="practice",
+        recipient=settings.owner_email,
+        provider="smtp",
+        provider_ref=message_id,
+    )
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE issues
+            SET status = 'sent', sent_at = now(), send_error = NULL
+            WHERE id = %s
+            """,
+            (issue_id,),
         )
-        _record_send(
-            conn,
-            issue_id,
-            kind="practice",
-            recipient=settings.owner_email,
-            provider="smtp",
-            provider_ref=message_id,
-        )
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE issues
-                SET status = 'sent', sent_at = now(), send_error = NULL
-                WHERE id = %s
-                """,
-                (issue_id,),
-            )
     return message_id
 
 
 def _send_issue_row(settings: Settings, conn, row: dict) -> None:
     """Send one approved, unsent issue. The caller owns the transaction."""
     if row["channel"] == "practice":
-        _send_practice_now(settings, str(row["id"]), row)
+        _send_practice_now(settings, conn, str(row["id"]), row)
         return
 
     issue = issue_from_row(row)
@@ -158,10 +164,12 @@ def _send_issue_row(settings: Settings, conn, row: dict) -> None:
 
 
 def approve_issue(issue_id: str) -> dict[str, Any]:
-    """Record the owner's approval, then send immediately.
+    """Record the owner's approval and publish the issue.
 
-    There is no cut-off and no send window. A draft can be approved at any
-    time; approval is the only thing that makes an issue sendable.
+    Approval is separate from sending: approving makes the issue visible on
+    the public site and creates the approval row that the send path requires.
+    The owner clicks Send when they want it emailed. There is no cut-off and
+    no send window.
     """
     settings = get_settings()
     with connection("app") as conn:
@@ -196,25 +204,7 @@ def approve_issue(issue_id: str) -> dict[str, Any]:
                 (issue_id,),
             )
 
-    result: dict[str, Any] = {"status": "approved", "sent": False}
-    try:
-        sent = send_issue(issue_id)
-        if sent:
-            result.update(status="sent", sent=True)
-    except Exception as exc:
-        log.exception("Send after approval failed")
-        result["send_error"] = str(exc)
-
-    if not result["sent"]:
-        with connection("app") as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT send_error FROM issues WHERE id = %s", (issue_id,)
-                )
-                current = cur.fetchone()
-        if current and current["send_error"]:
-            result["send_error"] = current["send_error"]
-    return result
+    return {"status": "approved", "sent": False}
 
 
 def send_test(issue_id: str) -> str:
@@ -269,33 +259,45 @@ def withdraw_issue(issue_id: str) -> bool:
             return cur.rowcount == 1
 
 
-def _approved_rows(conn, issue_id: str | None = None) -> list[dict]:
+def _approved_rows(
+    conn, issue_id: str | None = None, *, retry_only: bool = False
+) -> list[dict]:
+    """Approved, unsent issues. The approval join is the send invariant.
+
+    `FOR UPDATE OF i SKIP LOCKED` stops two requests (or two workers) from
+    sending the same issue at the same time.
+    """
+    retry_clause = "AND i.send_error IS NOT NULL" if retry_only else ""
     with conn.cursor() as cur:
         if issue_id:
             cur.execute(
-                """
+                f"""
                 SELECT i.*
                 FROM issues i
                 JOIN approvals a ON a.issue_id = i.id
-                WHERE i.status = 'approved' AND i.sent_at IS NULL AND i.id = %s
+                WHERE i.status = 'approved' AND i.sent_at IS NULL
+                  AND i.id = %s {retry_clause}
+                FOR UPDATE OF i SKIP LOCKED
                 """,
                 (issue_id,),
             )
         else:
             cur.execute(
-                """
+                f"""
                 SELECT i.*
                 FROM issues i
                 JOIN approvals a ON a.issue_id = i.id
                 WHERE i.status = 'approved' AND i.sent_at IS NULL
+                  {retry_clause}
                 ORDER BY i.issue_date
+                FOR UPDATE OF i SKIP LOCKED
                 """
             )
         return cur.fetchall()
 
 
 def send_issue(issue_id: str) -> list[str]:
-    """Send one approved issue immediately. Returns the IDs that were sent."""
+    """Email one approved issue now. Returns the IDs that were sent."""
     settings = get_settings()
     with connection("app") as conn:
         rows = _approved_rows(conn, issue_id)
@@ -317,15 +319,16 @@ def send_issue(issue_id: str) -> list[str]:
 
 
 def send_approved(*, force: bool = False) -> list[str]:
-    """Retry any approved issue that has not sent yet.
+    """Retry approved issues whose last send attempt failed.
 
-    The scheduler calls this every few minutes. Approval already triggers an
-    immediate send, so this is the retry path after a temporary failure.
+    The scheduler calls this every few minutes. A fresh approval waits for the
+    owner to click Send; only rows with a recorded `send_error` are retried
+    automatically.
     """
     settings = get_settings()
     del force  # kept for CLI compatibility; there is no send window any more
     with connection("app") as conn:
-        rows = _approved_rows(conn)
+        rows = _approved_rows(conn, retry_only=True)
         sent: list[str] = []
         for row in rows:
             try:

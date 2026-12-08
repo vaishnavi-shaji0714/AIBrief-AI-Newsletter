@@ -25,7 +25,7 @@ class Settings(BaseSettings):
         case_sensitive=False,
     )
 
-    newsletter_name: str = "The AI Brief for Developers"
+    newsletter_name: str = "The AI Brief"
     site_url: str = "https://aibrief.dev"
     owner_name: str = "Vaishnavi Thekkekkara"
     owner_email: str = ""

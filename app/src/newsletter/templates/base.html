@@ -99,6 +99,22 @@
     .tab { text-decoration: none; color: var(--muted); border: 1px solid var(--line); background: var(--paper); border-radius: 999px; padding: 6px 12px; font-size: 13px; }
     .tab[aria-current="page"] { background: var(--ink); border-color: var(--ink); color: #fff; }
     .tab .count { opacity: .7; margin-left: 4px; }
+    .row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .row-actions form { margin: 0; }
+    .row-actions button { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+    .row-actions a {
+      display: inline-block;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink);
+      text-decoration: none;
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+    }
+    .send-error { color: var(--bad); font-size: 11px; margin-top: 6px; max-width: 220px; }
+    .list td { min-width: 0; }
   </style>
 </head>
 <body>

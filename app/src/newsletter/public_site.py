@@ -90,9 +90,9 @@ def _issue_rows(limit: int, offset: int = 0) -> list[dict]:
                 """
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
-                WHERE status = 'sent' AND channel = 'live'
-                  AND sent_at IS NOT NULL AND issue_date <= CURRENT_DATE
-                ORDER BY issue_date DESC
+                WHERE status IN ('approved', 'sent')
+                  AND issue_date <= CURRENT_DATE
+                ORDER BY issue_date DESC, created_at DESC
                 LIMIT %s OFFSET %s
                 """,
                 (limit, offset),
@@ -107,8 +107,8 @@ def _issue_count() -> int:
                 """
                 SELECT count(*) AS n
                 FROM issues
-                WHERE status = 'sent' AND channel = 'live'
-                  AND sent_at IS NOT NULL AND issue_date <= CURRENT_DATE
+                WHERE status IN ('approved', 'sent')
+                  AND issue_date <= CURRENT_DATE
                 """
             )
             return int(cur.fetchone()["n"])
@@ -121,8 +121,7 @@ def _issue_by_date(issue_date: date) -> dict | None:
                 """
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
-                WHERE issue_date = %s AND status = 'sent' AND channel = 'live'
-                  AND sent_at IS NOT NULL
+                WHERE issue_date = %s AND status IN ('approved', 'sent')
                 """,
                 (issue_date,),
             )
@@ -135,8 +134,7 @@ def _neighbours(issue_date: date) -> tuple[dict | None, dict | None]:
             cur.execute(
                 """
                 SELECT issue_date, subject FROM issues
-                WHERE status = 'sent' AND channel = 'live'
-                  AND sent_at IS NOT NULL AND issue_date < %s
+                WHERE status IN ('approved', 'sent') AND issue_date < %s
                 ORDER BY issue_date DESC LIMIT 1
                 """,
                 (issue_date,),
@@ -145,8 +143,7 @@ def _neighbours(issue_date: date) -> tuple[dict | None, dict | None]:
             cur.execute(
                 """
                 SELECT issue_date, subject FROM issues
-                WHERE status = 'sent' AND channel = 'live'
-                  AND sent_at IS NOT NULL AND issue_date > %s
+                WHERE status IN ('approved', 'sent') AND issue_date > %s
                 ORDER BY issue_date ASC LIMIT 1
                 """,
                 (issue_date,),
@@ -175,8 +172,8 @@ def search_issues(query: str, limit: int = 50) -> list[dict]:
                 """
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
-                WHERE status = 'sent' AND channel = 'live'
-                  AND sent_at IS NOT NULL AND issue_date <= CURRENT_DATE
+                WHERE status IN ('approved', 'sent')
+                  AND issue_date <= CURRENT_DATE
                   AND (
                     subject ILIKE %s ESCAPE '\\'
                     OR preheader ILIKE %s ESCAPE '\\'
@@ -297,7 +294,7 @@ def home(request: Request) -> HTMLResponse:
     latest = recent[0] if recent else None
     context = _base_context(
         request,
-        title="The AI Brief for Developers — daily AI news without the hype",
+        title="The AI Brief — AI news for people who ship software",
         description=(
             "One short email a day about what changed in AI, why it matters for "
             "building software, and what to try next. Sources linked. Human approved."
@@ -332,8 +329,8 @@ def archive(request: Request) -> HTMLResponse:
 
     context = _base_context(
         request,
-        title=f"Archive · {settings.newsletter_name}",
-        description="Every issue of The AI Brief for Developers, newest first.",
+        title=f"{settings.newsletter_name} · Archive",
+        description="Every issue of The AI Brief, newest first.",
         canonical=canonical,
     )
     context.update(
@@ -370,8 +367,8 @@ def about(request: Request) -> HTMLResponse:
     settings = get_settings()
     context = _base_context(
         request,
-        title=f"About · {settings.newsletter_name}",
-        description="What The AI Brief for Developers is, who it is for, and how often it arrives.",
+        title=f"{settings.newsletter_name} · About",
+        description="What The AI Brief is, who it is for, and how often it arrives.",
         canonical=settings.site_url.rstrip("/") + "/about",
     )
     return TEMPLATES.TemplateResponse(request, "public/about.html", context)
@@ -383,7 +380,7 @@ def how(request: Request) -> HTMLResponse:
     settings = get_settings()
     context = _base_context(
         request,
-        title=f"How it is made · {settings.newsletter_name}",
+        title=f"{settings.newsletter_name} · How it is made",
         description="The collect, pick, research, write, check, approve, send, and publish steps.",
         canonical=settings.site_url.rstrip("/") + "/how",
     )
@@ -402,8 +399,8 @@ def search(request: Request) -> HTMLResponse:
         canonical += f"?q={quote(query)}"
     context = _base_context(
         request,
-        title=f"Search · {settings.newsletter_name}",
-        description="Search published issues of The AI Brief for Developers.",
+        title=f"{settings.newsletter_name} · Search",
+        description="Search published issues of The AI Brief.",
         canonical=canonical,
     )
     context.update({"query": query, "results": results, "total": len(results)})
@@ -500,8 +497,8 @@ def privacy(request: Request) -> HTMLResponse:
     settings = get_settings()
     context = _base_context(
         request,
-        title=f"Privacy · {settings.newsletter_name}",
-        description="How The AI Brief for Developers handles subscriber data.",
+        title=f"{settings.newsletter_name} · Privacy",
+        description="How The AI Brief handles subscriber data.",
         canonical=settings.site_url.rstrip("/") + "/privacy",
     )
     return TEMPLATES.TemplateResponse(request, "public/privacy.html", context)
@@ -587,7 +584,7 @@ def rss() -> Response:
         "<channel>"
         f"<title>{escape(settings.newsletter_name)}</title>"
         f"<link>{escape(base + '/')}</link>"
-        "<description>Daily AI news for software developers.</description>"
+        "<description>AI news for software developers.</description>"
         "<language>en</language>"
         f"<lastBuildDate>{format_datetime(datetime.now(timezone.utc), usegmt=True)}</lastBuildDate>"
         f"{''.join(items)}</channel></rss>"
@@ -623,7 +620,7 @@ def json_feed() -> Response:
         "title": settings.newsletter_name,
         "home_page_url": base + "/",
         "feed_url": base + "/feed.json",
-        "description": "Daily AI news for software developers, with sources and a human approval step.",
+        "description": "AI news for software developers, with sources and a human approval step.",
         "language": "en",
         "items": items,
     }
@@ -641,7 +638,7 @@ def llms_txt() -> Response:
     lines = [
         f"# {settings.newsletter_name}",
         "",
-        "> A daily AI newsletter for software developers. Three or four stories, "
+        "> An AI newsletter for software developers. Three or four stories, "
         "each with a short body, why it matters, what to try, and a source the "
         "agent actually opened. Every issue is approved by a human before it is sent.",
         "",

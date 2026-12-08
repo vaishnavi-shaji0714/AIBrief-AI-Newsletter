@@ -59,7 +59,7 @@ def render_issue_fragment(
     return f"""
     <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;font-size:16px;line-height:1.55;color:#222;max-width:640px;margin:0 auto">
       <p style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#666;margin:0 0 4px">
-        The AI Brief for Developers
+        The AI Brief
       </p>
       <p style="font-size:13px;color:#888;margin:0 0 24px">
         {issue.issue_date.strftime("%A, %d %B %Y")}
@@ -75,7 +75,7 @@ def render_issue_fragment(
       {''.join(stories_html)}
       <hr style="border:none;border-top:1px solid #e5e5e5;margin:26px 0">
       <p style="font-size:13px;color:#777;line-height:1.5">
-        You are reading The AI Brief for Developers, a daily AI newsletter for
+        You are reading The AI Brief, an AI newsletter for
         people who build software.
         <a href="{site_url.rstrip('/')}/privacy.html" style="color:#777">Privacy</a>.
         <a href="{unsubscribe_url}" style="color:#777">Unsubscribe</a>.
@@ -211,7 +211,7 @@ def send_login_code(settings: Settings, *, to_email: str, code: str) -> str:
 
     subject = "Your AI Brief sign-in code"
     text = (
-        "Your sign-in code for The AI Brief for Developers is:\n\n"
+        "Your sign-in code for The AI Brief is:\n\n"
         f"{code}\n\n"
         "It expires in "
         f"{settings.login_code_ttl_minutes} minutes. "
@@ -222,7 +222,7 @@ def send_login_code(settings: Settings, *, to_email: str, code: str) -> str:
 <html lang="en">
 <body style="margin:0;padding:24px;background:#f6f6f4">
   <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;font-size:16px;line-height:1.55;color:#222;max-width:520px;margin:0 auto;background:#fff;padding:28px;border-radius:12px">
-    <p style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#666;margin:0 0 18px">The AI Brief for Developers</p>
+    <p style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#666;margin:0 0 18px">The AI Brief</p>
     <h1 style="font-size:22px;margin:0 0 12px">Sign in</h1>
     <p style="margin:0 0 20px">Enter this code on the sign-in page. It expires in {settings.login_code_ttl_minutes} minutes.</p>
     <p style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:.18em;margin:0 0 20px;color:#1f6b4a">{escaped_code}</p>

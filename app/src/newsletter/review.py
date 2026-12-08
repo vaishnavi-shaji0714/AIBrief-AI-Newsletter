@@ -379,13 +379,8 @@ def review_approve(
 ) -> RedirectResponse:
     require_same_origin(request)
     try:
-        result = approve_issue(issue_id)
-        if result.get("sent"):
-            message = "Approved and sent."
-        elif result.get("send_error"):
-            message = f"Approved, but sending failed: {result['send_error']}"
-        else:
-            message = "Approved. Send it when you are ready."
+        approve_issue(issue_id)
+        message = "Approved and published. Use Send when you are ready to email it."
     except ApprovalError as exc:
         message = f"Cannot approve: {exc}"
     except Exception as exc:
@@ -404,7 +399,7 @@ def review_send(
     try:
         sent = send_issue(issue_id)
         message = (
-            "Sent to subscribers."
+            "Sent."
             if sent
             else "Nothing was sent. Check the last send error, then try again."
         )

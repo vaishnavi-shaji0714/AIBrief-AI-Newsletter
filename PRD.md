@@ -113,7 +113,7 @@ Each step has one small, clear job. The first version uses a single model in all
 - Email via an SMTP provider on the newsletter domain, with SPF, DKIM, and DMARC passing. Amazon SES or Resend is recommended for production; Gmail SMTP is for local testing.
 - Website is served by the app: the home page, archive, issue pages, RSS feed, and sitemap are rendered from sent live issues in the database. Only the sign-up form writes data.
 - One OpenAI-compatible chat model, configured by environment variables (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`) so the vendor can be changed without code changes.
-- Time zone: Asia/Kolkata. The pipeline drafts at 05:30. The owner reviews and approves whenever they are ready; approval sends immediately. Drafts never expire.
+- Time zone: Asia/Kolkata. The pipeline drafts at 05:30. The owner reviews and approves whenever they are ready; approval publishes the issue, and the owner clicks Send when they want it emailed. Drafts never expire.
 
 ## 9. Guardrails (never hand over)
 
@@ -177,7 +177,7 @@ Each step has one small, clear job. The first version uses a single model in all
 | Which topic and reader? | AI for software developers; sentence above. |
 | Which five RSS feeds? | OpenAI News, Google AI Blog, Hugging Face Blog, Simon Willison's Weblog, TechCrunch AI. |
 | Which model and plan? | One OpenAI-compatible chat model, chosen at install; everything is configured by env vars. Start on a mid-tier paid plan with enough daily quota. |
-| Send time and approval cut-off? | Pipeline drafts 05:30 IST. No cut-off, no discard time, no fixed send hour: approval sends immediately, at any time. |
+| Send time and approval cut-off? | Pipeline drafts 05:30 IST. No cut-off, no discard time, no fixed send hour: approval publishes immediately and Send can be clicked at any time. |
 | Domain and sender? | `aibrief.dev` (confirm availability and buy before Day 2); sender `Vaishnavi Thekkekkara <vaishnavi@aibrief.dev>`. |
 | Launch subscriber target? | 25 confirmed subscribers. |
 
@@ -254,7 +254,8 @@ Tools:
 
 There is deliberately no `send` or `approve` tool. The MCP response for a new
 draft includes the owner review URL. The owner reads the draft and approves it;
-approval sends immediately and writes the approval row. A draft without an
+approval publishes the issue and writes the approval row; Send emails it and
+requires that row. A draft without an
 approval row cannot pass the send path.
 
 ### 16.6 v2 non-goals
