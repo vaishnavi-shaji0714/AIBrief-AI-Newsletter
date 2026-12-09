@@ -1,0 +1,9 @@
+
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "app/src/newsletter/review.py": {
+      "includeFiles": "app/src/newsletter/{templates,static}/**"
+    }
+  }
+}
