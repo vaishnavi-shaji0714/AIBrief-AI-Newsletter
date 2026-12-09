@@ -69,11 +69,31 @@ class Settings(BaseSettings):
     session_ttl_days: int = 30
 
     listmonk_url: str = "http://listmonk:9000"
+    # Public URL of the listmonk instance, used for double opt-in links. It
+    # defaults to LISTMONK_URL, which is already the public API URL in
+    # production (Vercel calling Render).
+    listmonk_public_url: str = ""
     listmonk_admin_user: str = ""
     listmonk_admin_password: str = ""
     listmonk_api_user: str = ""
     listmonk_api_token: str = ""
     listmonk_list_id: int | None = None
+    # Messenger registered in listmonk for app-delivered campaigns. Production
+    # uses a custom HTTP messenger backed by this app; the default is
+    # listmonk's built-in SMTP emailer for local development.
+    listmonk_messenger: str = "email"
+    # Send the double opt-in confirmation from this app (Vercel/Gmail) instead
+    # of listmonk's built-in SMTP. Keep false until listmonk's automatic opt-in
+    # email is disabled with app.send_optin_confirmation=false.
+    send_optin_via_app: bool = False
+
+    # HTTP Basic credentials that listmonk uses to call POST /api/messenger.
+    # Never commit real values. If either is empty the endpoint returns 503.
+    messenger_username: str = ""
+    messenger_password: str = ""
+    # A conservative Gmail/Workspace quota guard, checked against the
+    # messenger_sends table over a rolling 24 hours.
+    messenger_daily_limit: int = 400
 
     smtp_host: str = ""
     smtp_port: int = 587
@@ -98,6 +118,10 @@ class Settings(BaseSettings):
     @property
     def unsubscribe_url(self) -> str:
         return f"{self.site_url.rstrip('/')}/subscription"
+
+    @property
+    def listmonk_root(self) -> str:
+        return (self.listmonk_public_url or self.listmonk_url).rstrip("/")
 
 
 @lru_cache

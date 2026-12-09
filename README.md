@@ -18,6 +18,7 @@ Vaishnavi Thekkekkara from the PRD in `PRD.md`.
 - Runs an MCP server for reading the archive, collecting feeds, and creating drafts for human review.
 - Sends practice issues only to the owner. Live issues go through listmonk to confirmed subscribers when the owner clicks Send after approval.
 - Uses listmonk double opt-in, one-click unsubscribe, and any SMTP provider (SES, Resend, Gmail for testing).
+- Optional production path: listmonk calls this app's authenticated messenger, which sends through Gmail SMTP on Vercel, so a free Render instance never opens an SMTP connection.
 
 Read `PRD.md` for the product decisions and `SPEC.md` for the architecture.
 
@@ -265,6 +266,110 @@ docker compose logs listmonk | Select-String LISTMONK_ADMIN_API_TOKEN
 
 You can also create a fresh API user in the UI at any time.
 
+### 3b. Deliver live campaigns from the app (no SMTP from Render)
+
+Render's free web services block outbound SMTP ports. Keep listmonk on Render
+for lists, templates, archives, and campaign state, but let the Vercel app do
+the actual SMTP send through the existing Gmail/Workspace credentials.
+
+1. Apply the database migration once to Neon (and to the local Docker volume):
+
+   ```powershell
+   psql "$env:DATABASE_URL" -f db/migrations/001_messenger_and_delivery_status.sql
+   ```
+
+   The migration also grants the least-privilege `newsletter_app` role access
+   to the new table when that role exists. On Neon the app usually connects as
+   the table owner, so no extra grant is needed.
+
+2. In listmonk, open **Settings → Messengers** and add a messenger:
+
+   - **Name:** `aibrief-email`
+   - **URL:** `https://<your-vercel-app>/api/messenger`
+   - **Username / Password:** the values of `MESSENGER_USERNAME` and
+     `MESSENGER_PASSWORD`
+
+   The messenger must be enabled. listmonk posts one recipient per request and
+   expects `200 OK`; anything else is treated as a send error and retried.
+
+3. Set these Vercel environment variables:
+
+   ```text
+   LISTMONK_MESSENGER=aibrief-email
+   MESSENGER_USERNAME=<long random name>
+   MESSENGER_PASSWORD=<long random password>
+   MESSENGER_DAILY_LIMIT=400
+   ```
+
+   Keep `LISTMONK_MESSENGER=email` only for local development. Existing draft
+   campaigns are updated in place the first time they are sent; a campaign that
+   has already started with a different messenger is never rewritten.
+
+4. The listmonk API user needs `subscribers:get` (recipient verification) plus
+   the campaign permissions already used by the app. The messenger endpoint
+   fails closed if it cannot verify a recipient.
+
+What the endpoint enforces:
+
+- HTTP Basic auth with constant-time comparisons. Missing credentials return
+  `503`; wrong credentials return `401`. There is no anonymous relay.
+- `subject`, `body`, `content_type` (`html` or `plain`), `campaign`, and
+  `recipients` are validated. Attachments and unknown content types are
+  rejected.
+- The sender is always `FROM_NAME` / `FROM_EMAIL`. A payload that tries to
+  override the sender is rejected.
+- Each recipient must be `enabled` and confirmed on `LISTMONK_LIST_ID`,
+  checked against the listmonk API on every request. Disabled, blocklisted,
+  unconfirmed, or mismatched subscribers are never emailed.
+- One SMTP message per recipient. The rendered body is sent unchanged, so
+  listmonk's per-subscriber unsubscribe link survives. If listmonk ever forwards
+  the body before rendering, a remaining `{{ UnsubscribeURL }}` placeholder is
+  rejected instead of mailing a broken unsubscribe link.
+- A persistent `messenger_sends` row keyed by campaign UUID + subscriber UUID
+  makes retries idempotent. A completed pair returns `200` without sending
+  again. A fresh in-progress pair returns `409`; a stale claim older than 15
+  minutes can be retried.
+- `MESSENGER_DAILY_LIMIT` is a rolling 24-hour cap across the whole app. Keep it
+  below the Gmail/Workspace sending quota. The endpoint also caps a request at
+  50 recipients and a body at 1 MB.
+- Passwords, Authorization headers, and full subscriber addresses are never
+  logged. Error text is redacted before it is logged or stored.
+
+Starting a campaign is not the same as delivering it. The review page now shows
+`sending` between `approved` and `sent`. It is promoted to `sent` only when
+listmonk reports the campaign `finished`; the `/review` page and
+`python -m newsletter.cli sync` reconcile the status. A cancelled campaign
+stays visible with an error and is never automatically restarted.
+
+Exactly-once delivery is not possible with SMTP. If Gmail accepts a message and
+the app then crashes before writing the dedupe row, a later retry can duplicate
+that one message. The 15-minute claim lease keeps the window small. Test with
+`PRACTICE_MODE=true` and a small list before turning on live sending.
+
+### Double opt-in on Render
+
+listmonk v6.2.0's automatic opt-in email (`app.send_optin_confirmation`) uses
+the built-in `email` messenger and listmonk's own SMTP settings. It does **not**
+use the campaign messenger, so it cannot be delivered by the Vercel messenger.
+v6.2.0 does support `type: "optin"` campaigns, which are sent through the
+campaign's messenger, but those target every unconfirmed subscriber on a list;
+they are a bulk re-opt-in tool, not a per-signup confirmation.
+
+The safe production flow keeps double opt-in intact:
+
+1. Set `app.send_optin_confirmation=false` on the Render listmonk service, so it
+   stops trying to open SMTP.
+2. Set `SEND_OPTIN_VIA_APP=true` on Vercel and `LISTMONK_PUBLIC_URL` to the
+   public Render URL.
+3. On sign-up, the app sends listmonk's own
+   `/subscription/optin/<subscriber-uuid>?l=<list-uuid>` link through Gmail.
+4. The subscription stays `unconfirmed` until the reader clicks that listmonk
+   page. Nothing is pre-confirmed with `preconfirm_subscriptions`.
+
+`SEND_OPTIN_VIA_APP` defaults to `false`, so nothing changes until both sides
+are configured. Never set `preconfirm_subscriptions=true` as a shortcut; that
+would bypass double opt-in.
+
 ## 4. Generate and review a draft
 
 ```powershell
@@ -345,8 +450,11 @@ python -m pytest
 Tests cover schema limits, duplicate detection, banned words, first person,
 emoji, known-term explanations, tone, URL normalisation, auth token signing and
 expiry, Markdown/JSON issue output, search escaping, email validation, public
-route rendering, the MCP bearer gate, and the reader sign-in flow. The current
-suite has 58 tests and does not need Docker.
+route rendering, the MCP bearer gate, the reader sign-in flow, the custom
+messenger (auth, payload validation, sender pinning, recipient eligibility,
+duplicate requests, SMTP failures, partial failures), campaign messenger
+selection, delivery-status reconciliation, and the app-sent double opt-in
+confirmation. The current suite has 92 tests.
 
 ## Security notes
 
@@ -360,6 +468,10 @@ suite has 58 tests and does not need Docker.
   out. Codes are only sent to addresses already on the list.
 - `/mcp` requires `Authorization: Bearer $MCP_TOKEN` when the token is set. MCP
   tools cannot send or approve an issue; approval stays in `/review`.
+- `POST /api/messenger` requires `MESSENGER_USERNAME` / `MESSENGER_PASSWORD`.
+  It rejects sender overrides, verifies every recipient against listmonk, and
+  keeps a campaign+subscriber delivery ledger. Do not expose it without those
+  credentials.
 - The pipeline connects as `newsletter_agent`, which cannot read approvals, send
   logs, sign-up events, or listmonk's database. The review/send app connects as
   `newsletter_app`.
@@ -385,3 +497,13 @@ suite has 58 tests and does not need Docker.
   or tighten the prompt. The validator is deliberately strict.
 - **No emails**: configure listmonk SMTP, verify SES, and check the spam folder
   while the domain is new.
+- **Messenger returns 401**: `MESSENGER_USERNAME` / `MESSENGER_PASSWORD` do not
+  match the messenger entry in listmonk's Settings → Messengers.
+- **Messenger returns 503**: the app cannot reach the listmonk API to verify a
+  recipient, or `MESSENGER_USERNAME` / `MESSENGER_PASSWORD` are empty.
+- **Review page says "sending" forever**: listmonk has not marked the campaign
+  finished. Open the campaign in listmonk, then click **Refresh delivery
+  status** or run `python -m newsletter.cli sync`.
+- **Nothing sends after deploying the messenger**: run the migration and set
+  `LISTMONK_MESSENGER=aibrief-email`; existing campaigns created with `email`
+  are only repaired while they are still drafts.

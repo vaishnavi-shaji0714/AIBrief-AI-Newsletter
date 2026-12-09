@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import smtplib
 import ssl
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
+from urllib.parse import quote
 
 import httpx
 
@@ -13,6 +15,15 @@ from newsletter.config import Settings
 from newsletter.models import Issue
 
 log = logging.getLogger(__name__)
+
+_EMAIL_IN_TEXT = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+
+
+def redact(text: str, email: str = "") -> str:
+    """Keep full addresses out of logs and stored error text."""
+    if email:
+        text = text.replace(email, "[redacted]")
+    return _EMAIL_IN_TEXT.sub("[redacted]", text)
 
 
 def _paragraphs(text: str) -> str:
@@ -178,18 +189,20 @@ def send_smtp(
         except smtplib.SMTPException:
             smtp.close()
 
-    log.info("Sent %s email to %s", kind, to_email)
+    log.info("Sent %s email to %s", kind, redact(to_email))
     return str(message["Message-ID"])
 
 
-def _smtp_send(settings: Settings, message: EmailMessage) -> None:
+def _smtp_send(
+    settings: Settings, message: EmailMessage, *, timeout: int = 30
+) -> None:
     context = ssl.create_default_context()
     if settings.smtp_port == 465:
         smtp: smtplib.SMTP = smtplib.SMTP_SSL(
-            settings.smtp_host, settings.smtp_port, timeout=30, context=context
+            settings.smtp_host, settings.smtp_port, timeout=timeout, context=context
         )
     else:
-        smtp = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=30)
+        smtp = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=timeout)
         smtp.starttls(context=context)
     try:
         if settings.smtp_username:
@@ -241,7 +254,69 @@ def send_login_code(settings: Settings, *, to_email: str, code: str) -> str:
     message.set_content(text)
     message.add_alternative(html_body, subtype="html")
     _smtp_send(settings, message)
-    log.info("Sent sign-in code to %s", to_email)
+    log.info("Sent sign-in code to %s", redact(to_email))
+    return str(message["Message-ID"])
+
+
+def optin_url(settings: Settings, subscriber_uuid: str, list_uuid: str = "") -> str:
+    """Public listmonk URL that confirms one double opt-in subscription."""
+    url = f"{settings.listmonk_root}/subscription/optin/{subscriber_uuid}"
+    if list_uuid:
+        url = f"{url}?l={quote(list_uuid)}"
+    return url
+
+
+def send_optin_confirmation(
+    settings: Settings,
+    *,
+    to_email: str,
+    subscriber_uuid: str,
+    list_uuid: str = "",
+) -> str:
+    """Send listmonk's double opt-in link from this app's Gmail SMTP.
+
+    The subscription stays unconfirmed in listmonk until the reader clicks the
+    link, so this only changes who delivers the confirmation email. It does not
+    weaken double opt-in. Disable listmonk's own opt-in email first
+    (app.send_optin_confirmation=false) to avoid sending two copies.
+    """
+    if not settings.smtp_host:
+        raise RuntimeError("SMTP_HOST is not configured")
+    if not to_email:
+        raise RuntimeError("No recipient email configured")
+
+    confirm_url = optin_url(settings, subscriber_uuid, list_uuid)
+    escaped_url = html.escape(confirm_url, quote=True)
+    subject = f"Confirm your subscription to {settings.newsletter_name}"
+    text = (
+        f"Confirm your subscription to {settings.newsletter_name}:\n\n"
+        f"{confirm_url}\n\n"
+        "If you did not ask for this, ignore this email. You will not be added "
+        "to the list unless you click the link."
+    )
+    html_body = f"""<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#f6f6f4">
+  <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;font-size:16px;line-height:1.55;color:#222;max-width:520px;margin:0 auto;background:#fff;padding:28px;border-radius:12px">
+    <p style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#666;margin:0 0 18px">{html.escape(settings.newsletter_name)}</p>
+    <h1 style="font-size:22px;margin:0 0 12px">Confirm your subscription</h1>
+    <p style="margin:0 0 20px">One click adds you to the list. Until then, nothing is sent.</p>
+    <p style="margin:0 0 20px"><a href="{escaped_url}" style="display:inline-block;background:#1f6b4a;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600">Confirm subscription</a></p>
+    <p style="font-size:13px;color:#777;margin:0">If you did not ask for this, ignore this email. You will not be added to the list unless you click the link.</p>
+  </div>
+</body>
+</html>"""
+
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = formataddr((settings.from_name, settings.from_email))
+    message["To"] = to_email
+    message["Message-ID"] = make_msgid(
+        domain=settings.from_email.split("@")[-1] or "aibrief.dev"
+    )
+    message.set_content(text)
+    message.add_alternative(html_body, subtype="html")
+    _smtp_send(settings, message, timeout=15)
     return str(message["Message-ID"])
 
 
@@ -266,11 +341,42 @@ def _campaign_payload(settings: Settings, issue: Issue) -> dict:
         "lists": [settings.listmonk_list_id],
         "from_email": formataddr((settings.from_name, settings.from_email)),
         "type": "regular",
+        "messenger": settings.listmonk_messenger,
         "content_type": "html",
         "body": fragment,
         "altbody": _text_body(issue, "{{ UnsubscribeURL }}"),
         "tags": ["ai-brief", issue.issue_date.isoformat()],
     }
+
+
+def _campaign_list_ids(data: dict) -> set[int]:
+    """Accept listmonk's list objects or bare IDs from any API version."""
+    ids: set[int] = set()
+    for item in data.get("lists") or []:
+        if isinstance(item, dict):
+            try:
+                ids.add(int(item["id"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        else:
+            try:
+                ids.add(int(item))
+            except (TypeError, ValueError):
+                continue
+    return ids
+
+
+def campaign_problem(settings: Settings, data: dict) -> str | None:
+    """Return why an existing campaign must not be started, or None."""
+    messenger = str(data.get("messenger") or "")
+    if messenger != settings.listmonk_messenger:
+        return (
+            f"uses messenger '{messenger or '(unset)'}' instead of "
+            f"'{settings.listmonk_messenger}'"
+        )
+    if settings.listmonk_list_id not in _campaign_list_ids(data):
+        return f"does not target list {settings.listmonk_list_id}"
+    return None
 
 
 def create_or_get_campaign(
@@ -279,7 +385,12 @@ def create_or_get_campaign(
     *,
     campaign_id: int | None = None,
 ) -> int:
-    """Create the campaign or return the existing one, without starting it."""
+    """Create the campaign or return the existing one, without starting it.
+
+    An existing draft is repaired when it targets the wrong messenger or list.
+    A campaign that has already started is never rewritten; the caller gets an
+    error instead of accidentally sending through the wrong messenger.
+    """
     base = settings.listmonk_url.rstrip("/")
     auth = _listmonk_auth(settings)
 
@@ -297,7 +408,29 @@ def create_or_get_campaign(
                     f"{detail.text[:400]}"
                 )
             else:
-                return campaign_id
+                data = detail.json().get("data", {})
+                problem = campaign_problem(settings, data)
+                if not problem:
+                    return campaign_id
+                if str(data.get("status") or "") == "draft":
+                    log.warning(
+                        "Campaign %s %s; updating the draft before sending",
+                        campaign_id,
+                        problem,
+                    )
+                    updated = client.put(
+                        f"{base}/api/campaigns/{campaign_id}",
+                        json=_campaign_payload(settings, issue),
+                    )
+                    if updated.status_code >= 400:
+                        raise RuntimeError(
+                            "listmonk campaign update failed "
+                            f"({updated.status_code}): {updated.text[:400]}"
+                        )
+                    return campaign_id
+                raise RuntimeError(
+                    f"listmonk campaign {campaign_id} {problem}; refusing to start it"
+                )
 
         response = client.post(
             f"{base}/api/campaigns", json=_campaign_payload(settings, issue)
@@ -310,6 +443,22 @@ def create_or_get_campaign(
         return int(response.json()["data"]["id"])
 
 
+def campaign_status(settings: Settings, campaign_id: int) -> str | None:
+    """Return a listmonk campaign's status, or None if it no longer exists."""
+    base = settings.listmonk_url.rstrip("/")
+    auth = _listmonk_auth(settings)
+    with httpx.Client(timeout=8, auth=auth) as client:
+        response = client.get(f"{base}/api/campaigns/{campaign_id}")
+    if response.status_code == 404:
+        return None
+    if response.status_code >= 400:
+        raise RuntimeError(
+            f"listmonk campaign lookup failed ({response.status_code}): "
+            f"{response.text[:400]}"
+        )
+    return str(response.json().get("data", {}).get("status") or "") or None
+
+
 def start_campaign(settings: Settings, campaign_id: int) -> int:
     """Start a campaign once. Safe to call again after a crash."""
     base = settings.listmonk_url.rstrip("/")
@@ -318,7 +467,13 @@ def start_campaign(settings: Settings, campaign_id: int) -> int:
     with httpx.Client(timeout=30, auth=auth) as client:
         detail = client.get(f"{base}/api/campaigns/{campaign_id}")
         if detail.status_code < 400:
-            status = detail.json().get("data", {}).get("status")
+            data = detail.json().get("data", {})
+            problem = campaign_problem(settings, data)
+            if problem:
+                raise RuntimeError(
+                    f"listmonk campaign {campaign_id} {problem}; refusing to start it"
+                )
+            status = data.get("status")
             if status in {"running", "finished"}:
                 return campaign_id
 

@@ -25,7 +25,7 @@ from newsletter.auth import (
     verify_session_token,
 )
 from newsletter.config import get_settings
-from newsletter.mailer import send_login_code
+from newsletter.mailer import redact, send_login_code
 from newsletter.public_site import _base_context
 from newsletter.signup import (
     SignupUnavailable,
@@ -195,8 +195,11 @@ async def login_submit(request: Request) -> HTMLResponse:
     # is identical either way, so this does not reveal who is subscribed.
     try:
         record = subscriber(email)
-    except SignupUnavailable:
-        log.exception("Could not check the subscriber list before sign-in")
+    except SignupUnavailable as exc:
+        log.warning(
+            "Could not check the subscriber list before sign-in: %s",
+            redact(str(exc), email),
+        )
         return _render_login(
             request,
             error="Sign-in is temporarily unavailable.",
@@ -218,8 +221,8 @@ async def login_submit(request: Request) -> HTMLResponse:
 
     try:
         send_login_code(settings, to_email=email, code=code)
-    except Exception:
-        log.exception("Could not send sign-in code")
+    except Exception as exc:
+        log.warning("Could not send sign-in code: %s", redact(str(exc), email))
         return _render_login(
             request,
             error="Could not send the sign-in code. Try again in a minute.",
@@ -364,8 +367,8 @@ async def account_unsubscribe(request: Request) -> RedirectResponse:
     try:
         removed = unsubscribe(email)
         notice = "unsubscribed" if removed else "unsubscribed_missing"
-    except SignupUnavailable:
-        log.exception("Unsubscribe failed")
+    except SignupUnavailable as exc:
+        log.warning("Unsubscribe failed: %s", redact(str(exc), email))
         notice = "unsubscribe_failed"
     return RedirectResponse(f"/account?notice={notice}", status_code=303)
 

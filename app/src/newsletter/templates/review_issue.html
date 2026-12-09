@@ -140,6 +140,12 @@
             </form>
           {% endif %}
 
+          {% if row.status == 'sending' %}
+            <form method="post" action="/review/{{ row.id }}/refresh">
+              <button type="submit">Refresh delivery status</button>
+            </form>
+          {% endif %}
+
           {% if row.status == 'draft' %}
             <form method="post" action="/review/{{ row.id }}/discard" onsubmit="return confirm('Discard this draft permanently?');">
               <button class="danger" type="submit">Discard</button>
@@ -151,6 +157,12 @@
           <p class="hint">Approval publishes the issue on the site. Nothing is emailed until you click Send.</p>
         {% elif row.status == 'approved' %}
           <p class="hint">Approved and published on the site. Use <strong>Send</strong> to email it, or withdraw the approval.</p>
+        {% elif row.status == 'sending' %}
+          <p class="hint">
+            listmonk has started the campaign and is delivering it. This page
+            does not mark the issue sent until listmonk reports it finished.
+            <a href="/archive/{{ issue.issue_date }}">View it on the public site</a>.
+          </p>
         {% elif row.status == 'sent' %}
           <p class="hint">
             This issue has been sent and is read-only.

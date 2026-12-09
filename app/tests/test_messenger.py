@@ -1,0 +1,376 @@
+from __future__ import annotations
+
+import base64
+import logging
+import smtplib
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import newsletter.messenger as messenger
+from newsletter.config import Settings
+
+CAMP_UUID = "2e7e4b51-f31b-418a-a120-e41800cb689f"
+SUB_UUID = "e44b4135-1e1d-40c5-8a30-0f9a886c2884"
+SECOND_UUID = "11111111-1111-4111-8111-111111111111"
+
+
+def settings(**overrides) -> Settings:
+    values = {
+        "messenger_username": "listmonk",
+        "messenger_password": "messenger-secret",
+        "from_name": "Vaishnavi Thekkekkara",
+        "from_email": "vaishnavi@aibrief.dev",
+        "listmonk_url": "https://listmonk.example.com",
+        "listmonk_api_user": "api-user",
+        "listmonk_api_token": "api-token",
+        "listmonk_list_id": 1,
+        "listmonk_messenger": "aibrief-email",
+        "smtp_host": "smtp.gmail.com",
+        "smtp_username": "owner@gmail.com",
+        "smtp_password": "app-password",
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def auth(value: str = "listmonk:messenger-secret") -> dict[str, str]:
+    return {
+        "Authorization": "Basic "
+        + base64.b64encode(value.encode("utf-8")).decode("ascii")
+    }
+
+
+def payload(**overrides) -> dict:
+    data = {
+        "subject": "A smaller model ships at a lower price",
+        "body": (
+            '<p>Hello <a href="https://aibrief.dev/unsubscribe/abc">'
+            "unsubscribe</a></p>"
+        ),
+        "content_type": "html",
+        "recipients": [
+            {
+                "uuid": SUB_UUID,
+                "email": "reader@example.com",
+                "name": "Reader",
+                "attribs": {"phone": "123"},
+                "status": "enabled",
+            }
+        ],
+        "campaign": {
+            "uuid": CAMP_UUID,
+            "name": "AI Brief 2026-12-09",
+            "tags": ["ai-brief", "2026-12-09"],
+            "from_email": "Vaishnavi Thekkekkara <vaishnavi@aibrief.dev>",
+        },
+        "from_email": "Vaishnavi Thekkekkara <vaishnavi@aibrief.dev>",
+    }
+    data.update(overrides)
+    return data
+
+
+def client(monkeypatch, configured: Settings | None = None) -> TestClient:
+    configured = configured or settings()
+    monkeypatch.setattr(messenger, "get_settings", lambda: configured)
+    app = FastAPI()
+    app.include_router(messenger.router)
+    return TestClient(app)
+
+
+def install_delivery(
+    monkeypatch,
+    *,
+    claim: messenger.Claim | None = None,
+    smtp_error: Exception | None = None,
+    verify_error: Exception | None = None,
+):
+    sent = []
+    failed = []
+
+    def fake_claim(*args):
+        return claim or messenger.Claim(True)
+
+    def fake_verify(settings_obj, recipient):
+        if verify_error:
+            raise verify_error
+
+    def fake_smtp(settings_obj, message, timeout=15):
+        if smtp_error:
+            raise smtp_error
+        sent.append(message)
+
+    monkeypatch.setattr(messenger, "claim_send", fake_claim)
+    monkeypatch.setattr(messenger, "_verify_recipient", fake_verify)
+    monkeypatch.setattr(messenger, "_smtp_send", fake_smtp)
+    monkeypatch.setattr(messenger, "mark_sent", lambda *args: None)
+    monkeypatch.setattr(
+        messenger, "mark_failed", lambda *args: failed.append(args)
+    )
+    return sent, failed
+
+
+def test_missing_auth_is_rejected(monkeypatch) -> None:
+    http = client(monkeypatch)
+    response = http.post("/api/messenger", json=payload())
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Basic"
+
+
+def test_wrong_auth_is_rejected(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+    response = http.post(
+        "/api/messenger", json=payload(), headers=auth("listmonk:wrong")
+    )
+    assert response.status_code == 401
+    assert sent == []
+
+
+def test_unconfigured_messenger_returns_503(monkeypatch) -> None:
+    http = client(monkeypatch, settings(messenger_password=""))
+    response = http.post("/api/messenger", json=payload(), headers=auth())
+    assert response.status_code == 503
+
+
+def test_html_delivery_uses_configured_sender_and_keeps_body(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+
+    response = http.post(
+        "/api/messenger", json=payload(), headers=auth()
+    )
+
+    assert response.status_code == 200
+    assert response.json()["sent"] == 1
+    assert len(sent) == 1
+    message = sent[0]
+    assert message["To"] == "reader@example.com"
+    assert "vaishnavi@aibrief.dev" in message["From"]
+    assert message.get_content_subtype() == "html"
+    assert (
+        "https://aibrief.dev/unsubscribe/abc"
+        in message.get_content()
+    )
+
+
+def test_plain_delivery(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+    body = "Plain text body\n\nUnsubscribe: https://aibrief.dev/subscription"
+
+    response = http.post(
+        "/api/messenger",
+        json=payload(content_type="plain", body=body),
+        headers=auth(),
+    )
+
+    assert response.status_code == 200
+    assert sent[0].get_content_subtype() == "plain"
+    assert sent[0].get_content().strip() == body
+
+
+def test_sender_override_is_rejected(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+
+    response = http.post(
+        "/api/messenger",
+        json=payload(from_email="Attacker <evil@example.com>"),
+        headers=auth(),
+    )
+
+    assert response.status_code == 422
+    assert sent == []
+
+
+def test_unrendered_unsubscribe_link_is_rejected(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+
+    response = http.post(
+        "/api/messenger",
+        json=payload(body="<p>Hello {{ UnsubscribeURL }}</p>"),
+        headers=auth(),
+    )
+
+    assert response.status_code == 422
+    assert sent == []
+
+
+def test_ineligible_recipient_status_is_rejected(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+    recipient = dict(payload()["recipients"][0], status="unconfirmed")
+
+    response = http.post(
+        "/api/messenger",
+        json=payload(recipients=[recipient]),
+        headers=auth(),
+    )
+
+    assert response.status_code == 422
+    assert sent == []
+
+
+def test_invalid_recipient_email_is_rejected(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+    recipient = dict(payload()["recipients"][0], email="not-an-email")
+
+    response = http.post(
+        "/api/messenger",
+        json=payload(recipients=[recipient]),
+        headers=auth(),
+    )
+
+    assert response.status_code == 422
+    assert sent == []
+
+
+def test_unsupported_content_type_is_rejected(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+
+    response = http.post(
+        "/api/messenger",
+        json=payload(content_type="markdown"),
+        headers=auth(),
+    )
+
+    assert response.status_code == 422
+    assert sent == []
+
+
+def test_missing_campaign_is_rejected(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+    data = payload()
+    del data["campaign"]
+
+    response = http.post("/api/messenger", json=data, headers=auth())
+
+    assert response.status_code == 422
+    assert sent == []
+
+
+def test_too_many_recipients_are_rejected(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+    base = payload()["recipients"][0]
+    recipients = [
+        dict(base, uuid=f"00000000-0000-4000-8000-{index:012d}")
+        for index in range(messenger.MAX_RECIPIENTS + 1)
+    ]
+
+    response = http.post(
+        "/api/messenger", json=payload(recipients=recipients), headers=auth()
+    )
+
+    assert response.status_code == 422
+    assert sent == []
+
+
+def test_duplicate_delivery_is_idempotent(monkeypatch) -> None:
+    sent, _ = install_delivery(
+        monkeypatch, claim=messenger.Claim(False, duplicate=True)
+    )
+    http = client(monkeypatch)
+
+    response = http.post("/api/messenger", json=payload(), headers=auth())
+
+    assert response.status_code == 200
+    assert response.json()["duplicates"] == 1
+    assert sent == []
+
+
+def test_in_progress_delivery_returns_409(monkeypatch) -> None:
+    sent, _ = install_delivery(
+        monkeypatch, claim=messenger.Claim(False, reason="in progress")
+    )
+    http = client(monkeypatch)
+
+    response = http.post("/api/messenger", json=payload(), headers=auth())
+
+    assert response.status_code == 409
+    assert sent == []
+
+
+def test_smtp_failure_returns_502_and_redacts_address(
+    monkeypatch, caplog
+) -> None:
+    sent, failed = install_delivery(
+        monkeypatch,
+        smtp_error=smtplib.SMTPException("550 reader@example.com rejected"),
+    )
+    http = client(monkeypatch)
+
+    with caplog.at_level(logging.WARNING):
+        response = http.post("/api/messenger", json=payload(), headers=auth())
+
+    assert response.status_code == 502
+    assert sent == []
+    assert failed
+    assert "reader@example.com" not in failed[0][2]
+    assert "reader@example.com" not in caplog.text
+
+
+def test_recipient_verification_failure_rejects_before_smtp(monkeypatch) -> None:
+    sent, failed = install_delivery(
+        monkeypatch, verify_error=messenger.MessengerRejected("not confirmed")
+    )
+    http = client(monkeypatch)
+
+    response = http.post("/api/messenger", json=payload(), headers=auth())
+
+    assert response.status_code == 403
+    assert sent == []
+    assert failed
+
+
+def test_partial_failure_sends_the_valid_recipient_once(monkeypatch) -> None:
+    first = dict(payload()["recipients"][0])
+    second = dict(first, uuid=SECOND_UUID, email="second@example.com")
+
+    sent = []
+    failed = []
+
+    monkeypatch.setattr(
+        messenger, "claim_send", lambda *args: messenger.Claim(True)
+    )
+    monkeypatch.setattr(messenger, "_verify_recipient", lambda *args: None)
+    monkeypatch.setattr(messenger, "mark_sent", lambda *args: None)
+    monkeypatch.setattr(
+        messenger, "mark_failed", lambda *args: failed.append(args)
+    )
+
+    def fake_smtp(settings_obj, message, timeout=15):
+        if message["To"] == "second@example.com":
+            raise smtplib.SMTPException("temporary failure")
+        sent.append(message)
+
+    monkeypatch.setattr(messenger, "_smtp_send", fake_smtp)
+    http = client(monkeypatch)
+
+    response = http.post(
+        "/api/messenger",
+        json=payload(recipients=[first, second]),
+        headers=auth(),
+    )
+
+    assert response.status_code == 502
+    assert len(sent) == 1
+    assert sent[0]["To"] == "reader@example.com"
+    assert failed
+
+
+def test_auth_header_is_never_logged(monkeypatch, caplog) -> None:
+    install_delivery(monkeypatch)
+    http = client(monkeypatch)
+    header = "listmonk:messenger-secret"
+
+    with caplog.at_level(logging.INFO):
+        http.post("/api/messenger", json=payload(), headers=auth(header))
+
+    assert "messenger-secret" not in caplog.text
+    assert base64.b64encode(header.encode()).decode() not in caplog.text

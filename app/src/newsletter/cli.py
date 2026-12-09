@@ -9,7 +9,7 @@ from newsletter.config import get_settings
 from newsletter.db import close_pools, init_pool
 from newsletter.llm import LLMError, list_models
 from newsletter.pipeline import run_pipeline
-from newsletter.sending import send_approved
+from newsletter.sending import refresh_delivery_status, send_approved
 
 
 def main() -> None:
@@ -25,6 +25,9 @@ def main() -> None:
     send = sub.add_parser("send", help="Retry approved issues that have not sent")
     send.add_argument(
         "--force", action="store_true", help="Deprecated; sends are immediate now"
+    )
+    sub.add_parser(
+        "sync", help="Refresh started campaigns and mark finished ones sent"
     )
 
     args = parser.parse_args()
@@ -63,7 +66,10 @@ def main() -> None:
             print(f"Draft created: {issue_id}")
         elif args.command == "send":
             sent = send_approved(force=args.force)
-            print(f"Sent {len(sent)} issue(s)")
+            print(f"Started {len(sent)} issue(s)")
+        elif args.command == "sync":
+            completed = refresh_delivery_status()
+            print(f"Marked {len(completed)} issue(s) sent")
     finally:
         close_pools()
 

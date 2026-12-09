@@ -49,7 +49,8 @@ internet
 - Only Caddy publishes host ports.
 - listmonk is bound to `127.0.0.1:9000` on the host for SSH-tunnel setup; `/admin` and `/api` are never proxied by Caddy.
 - The app serves the public website, archive, issue pages, RSS, sitemap, review UI, and sign-up API. The home page shows the latest sent issue instead of a static sample.
-- The public archive queries `status IN ('approved', 'sent')`. An issue publishes as soon as the owner approves it; drafts and discarded issues do not appear.
+- The public archive queries `status IN ('approved', 'sending', 'sent')`. An issue publishes as soon as the owner approves it; drafts and discarded issues do not appear.
+- A started campaign is `sending` until listmonk reports it finished; only then does it become `sent`.
 - The app has two database URLs: `DATABASE_URL` (read/write app role) and `AGENT_DATABASE_URL` (restricted agent role). The collector and pipeline use the agent role.
 - The agent role cannot read approvals, send logs, or listmonk's database. The app role owns subscriber-facing writes.
 - Secrets live in `.env`; `.env.example` documents names only.
@@ -73,7 +74,7 @@ internet
 - Sign-up has a honeypot field and returns the same message whether or not an address exists.
 - The agent database role has no access to subscribers, approvals, or send logs; subscriber data stays in listmonk.
 - Sign-up calls listmonk with `preconfirm_subscriptions=false`, so double opt-in is enforced by listmonk.
-- Emails are sent through listmonk in live mode; test emails and sign-in codes use the configured SMTP provider directly.
+- Emails are sent through listmonk in live mode (optionally via the app's authenticated messenger and its SMTP path); test emails and sign-in codes use the configured SMTP provider directly.
 - Nightly `pg_dump` with 14-day retention. Off-server copy is a known to-do.
 
 ## What is deliberately not built

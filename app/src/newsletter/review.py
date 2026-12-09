@@ -24,6 +24,7 @@ from newsletter.checks.style_check import check_style, format_violations
 from newsletter.config import get_settings
 from newsletter.db import close_pools, connection, init_pool
 from newsletter.mailer import render_email_document, render_issue_fragment
+from newsletter.messenger import router as messenger_router
 from newsletter.public_site import router as public_router
 from newsletter.reader import router as reader_router
 from newsletter.scheduler import shutdown_scheduler, start_scheduler
@@ -34,6 +35,7 @@ from newsletter.sending import (
     issue_from_row,
     load_issue,
     load_opened_pages,
+    refresh_delivery_status,
     send_issue,
     send_test,
     withdraw_issue,
@@ -105,6 +107,7 @@ app = FastAPI(
 
 app.include_router(public_router)
 app.include_router(reader_router)
+app.include_router(messenger_router)
 if mcp_http_app is not None:
     app.mount("/mcp", mcp_http_app)
 app.mount(
@@ -176,8 +179,20 @@ def review_index(
     request: Request, _: str = Depends(require_owner)
 ) -> HTMLResponse:
     status_filter = request.query_params.get("status", "all")
-    if status_filter not in {"all", "draft", "approved", "sent", "discarded"}:
+    if status_filter not in {
+        "all",
+        "draft",
+        "approved",
+        "sending",
+        "sent",
+        "discarded",
+    }:
         status_filter = "all"
+
+    try:
+        refresh_delivery_status()
+    except Exception:
+        log.warning("Delivery status refresh failed", exc_info=True)
 
     with connection("app") as conn:
         with conn.cursor() as cur:
@@ -260,6 +275,10 @@ def review_detail(
     issue_id: str,
     _: str = Depends(require_owner),
 ) -> HTMLResponse:
+    try:
+        refresh_delivery_status(issue_id=issue_id)
+    except Exception:
+        log.warning("Delivery status refresh failed", exc_info=True)
     with connection("app") as conn:
         detail = _load_detail(conn, issue_id)
     if not detail:
@@ -401,15 +420,42 @@ def review_send(
 ) -> RedirectResponse:
     require_same_origin(request)
     try:
-        sent = send_issue(issue_id)
-        message = (
-            "Sent."
-            if sent
-            else "Nothing was sent. Check the last send error, then try again."
-        )
+        started = send_issue(issue_id)
+        if started:
+            with connection("app") as conn:
+                row = load_issue(conn, issue_id)
+            if row and row["channel"] == "practice":
+                message = "Practice email sent to the owner."
+            else:
+                message = (
+                    "Send started. listmonk is delivering now; refresh to see "
+                    "the final status."
+                )
+        else:
+            message = "Nothing was started. Check the last send error, then try again."
     except Exception as exc:
         log.exception("Send now failed")
         message = f"Send failed: {exc}"
+    return _notice_redirect(issue_id, message)
+
+
+@app.post("/review/{issue_id}/refresh")
+def review_refresh(
+    request: Request,
+    issue_id: str,
+    _: str = Depends(require_owner),
+) -> RedirectResponse:
+    require_same_origin(request)
+    try:
+        completed = refresh_delivery_status(issue_id=issue_id)
+        message = (
+            "Delivery finished; this issue is marked sent."
+            if completed
+            else "listmonk is still delivering. Check again shortly."
+        )
+    except Exception as exc:
+        log.exception("Delivery status refresh failed")
+        message = f"Status refresh failed: {exc}"
     return _notice_redirect(issue_id, message)
 
 

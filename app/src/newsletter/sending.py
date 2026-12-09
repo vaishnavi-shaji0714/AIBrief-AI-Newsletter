@@ -7,7 +7,12 @@ from newsletter.checks.link_check import OpenedPage, link_errors
 from newsletter.checks.style_check import check_style, format_violations
 from newsletter.config import Settings, get_settings
 from newsletter.db import connection
-from newsletter.mailer import create_or_get_campaign, send_smtp, start_campaign
+from newsletter.mailer import (
+    campaign_status,
+    create_or_get_campaign,
+    send_smtp,
+    start_campaign,
+)
 from newsletter.models import Issue
 
 log = logging.getLogger(__name__)
@@ -144,10 +149,15 @@ def _send_issue_row(settings: Settings, conn, row: dict) -> None:
     start_campaign(settings, campaign_id)
 
     with conn.cursor() as cur:
+        # Starting a campaign is not the same as delivering it. Marking the
+        # issue 'sending' keeps the review page honest and prevents the send
+        # path from opening a second campaign while listmonk drains its queue.
+        # `refresh_delivery_status` promotes the row to 'sent' when listmonk
+        # reports the campaign finished.
         cur.execute(
             """
             UPDATE issues
-            SET status = 'sent', sent_at = now(),
+            SET status = 'sending', sent_at = NULL,
                 send_error = NULL, listmonk_campaign_id = %s
             WHERE id = %s
             """,
@@ -161,6 +171,101 @@ def _send_issue_row(settings: Settings, conn, row: dict) -> None:
             provider="listmonk",
             provider_ref=str(campaign_id),
         )
+
+
+def refresh_delivery_status(
+    *, issue_id: str | None = None, limit: int = 20
+) -> list[str]:
+    """Reconcile started listmonk campaigns with our own issue status.
+
+    This is read-only against SMTP: it only reads listmonk's campaign status
+    and updates our own row. It also repairs the crash window where listmonk
+    started a campaign but the app died before writing ``sending``: an
+    ``approved`` issue whose campaign is running becomes ``sending``, and one
+    whose campaign is finished becomes ``sent``.
+
+    A cancelled campaign keeps its ``sending`` status and records an error, so
+    the owner sees the problem and no automatic retry can create a second
+    campaign.
+    """
+    settings = get_settings()
+    with connection("app") as conn:
+        with conn.cursor() as cur:
+            if issue_id:
+                cur.execute(
+                    """
+                    SELECT id, status, listmonk_campaign_id
+                    FROM issues
+                    WHERE id = %s AND status IN ('approved', 'sending')
+                      AND listmonk_campaign_id IS NOT NULL
+                    """,
+                    (issue_id,),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, status, listmonk_campaign_id
+                    FROM issues
+                    WHERE status IN ('approved', 'sending')
+                      AND listmonk_campaign_id IS NOT NULL
+                    ORDER BY approved_at NULLS LAST
+                    LIMIT %s
+                    """,
+                    (limit,),
+                )
+            rows = cur.fetchall()
+
+    completed: list[str] = []
+    for row in rows:
+        try:
+            status = campaign_status(settings, int(row["listmonk_campaign_id"]))
+        except Exception:
+            # A failure here almost always means listmonk is unreachable or the
+            # API credentials are wrong, so stop instead of waiting on the same
+            # timeout once per issue. The review page must stay responsive.
+            log.warning("Could not read listmonk status for issue %s", row["id"])
+            break
+
+        if status == "finished":
+            with connection("app") as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE issues
+                        SET status = 'sent', sent_at = now(), send_error = NULL
+                        WHERE id = %s AND status IN ('approved', 'sending')
+                        """,
+                        (row["id"],),
+                    )
+            completed.append(str(row["id"]))
+        elif status == "running" and row["status"] == "approved":
+            # The campaign started but the app crashed before recording it.
+            with connection("app") as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE issues
+                        SET status = 'sending', sent_at = NULL, send_error = NULL
+                        WHERE id = %s AND status = 'approved'
+                        """,
+                        (row["id"],),
+                    )
+        elif status in {"cancelled", "cancelling"} and row["status"] == "sending":
+            with connection("app") as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE issues
+                        SET send_error = %s
+                        WHERE id = %s AND status = 'sending'
+                        """,
+                        (
+                            "listmonk stopped the campaign before delivery "
+                            "finished. Check listmonk before resending.",
+                            row["id"],
+                        ),
+                    )
+    return completed
 
 
 def approve_issue(issue_id: str) -> dict[str, Any]:

@@ -14,7 +14,7 @@
   {% endif %}
 
   <nav class="tabs" aria-label="Filter issues">
-    {% for value, label in [('all', 'All'), ('draft', 'Drafts'), ('approved', 'Approved'), ('sent', 'Sent'), ('discarded', 'Discarded')] %}
+    {% for value, label in [('all', 'All'), ('draft', 'Drafts'), ('approved', 'Approved'), ('sending', 'Sending'), ('sent', 'Sent'), ('discarded', 'Discarded')] %}
       <a class="tab" href="/review?status={{ value }}"{% if status_filter == value %} aria-current="page"{% endif %}>
         {{ label }} <span class="count">{{ counts.get(value, 0) }}</span>
       </a>
@@ -64,6 +64,11 @@
                       <button class="danger" type="submit">Withdraw</button>
                     </form>
                   {% elif row.status == 'sent' %}
+                    <a href="/archive/{{ row.issue_date }}">View</a>
+                  {% elif row.status == 'sending' %}
+                    <form method="post" action="/review/{{ row.id }}/refresh">
+                      <button type="submit">Refresh status</button>
+                    </form>
                     <a href="/archive/{{ row.issue_date }}">View</a>
                   {% endif %}
                 </div>

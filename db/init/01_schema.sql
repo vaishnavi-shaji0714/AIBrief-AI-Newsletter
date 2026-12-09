@@ -16,7 +16,7 @@ CREATE TABLE items (
 CREATE INDEX items_published_idx ON items (published_at DESC NULLS LAST);
 CREATE INDEX items_fetched_idx ON items (fetched_at DESC);
 
-CREATE TYPE issue_status AS ENUM ('draft', 'approved', 'sent', 'discarded');
+CREATE TYPE issue_status AS ENUM ('draft', 'approved', 'sending', 'sent', 'discarded');
 CREATE TYPE issue_channel AS ENUM ('practice', 'live');
 
 CREATE TABLE issues (
@@ -86,3 +86,23 @@ CREATE TABLE signup_events (
     created_at timestamptz NOT NULL DEFAULT now(),
     ip_hash    text
 );
+
+-- Idempotency ledger for the custom listmonk messenger. One row per campaign
+-- and subscriber, keyed by listmonk's UUIDs. Email addresses are hashed.
+CREATE TABLE messenger_sends (
+    id              bigserial PRIMARY KEY,
+    campaign_uuid   uuid        NOT NULL,
+    subscriber_uuid uuid        NOT NULL,
+    email_hash      text        NOT NULL,
+    status          text        NOT NULL DEFAULT 'sending'
+        CHECK (status IN ('sending', 'sent', 'failed')),
+    attempts        integer     NOT NULL DEFAULT 1,
+    message_id      text,
+    error           text,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (campaign_uuid, subscriber_uuid)
+);
+
+CREATE INDEX messenger_sends_recent_idx
+    ON messenger_sends (status, updated_at DESC);

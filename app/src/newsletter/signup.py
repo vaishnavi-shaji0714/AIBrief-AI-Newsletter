@@ -15,10 +15,16 @@ import httpx
 
 from newsletter.config import Settings, get_settings
 from newsletter.db import connection
+from newsletter.mailer import redact, send_optin_confirmation
 
 log = logging.getLogger(__name__)
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\Z")
+
+# Cap how often a repeated sign-up can re-trigger the confirmation email, so
+# the public form cannot be used to email-bomb an address. The cap only applies
+# to resends for an existing subscriber; a brand-new signup always gets one.
+MAX_CONFIRMATIONS_PER_DAY = 3
 
 
 class SignupError(RuntimeError):
@@ -76,6 +82,86 @@ def _audit(
         log.exception("Failed to record %s event", action)
 
 
+def _confirmation_count(email: str) -> int:
+    """How many confirmation emails were sent to this address in 24 hours."""
+    try:
+        with connection("app") as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT count(*) AS n FROM signup_events
+                    WHERE email_hash = %s
+                      AND outcome = 'confirmation_email_sent'
+                      AND created_at > now() - interval '24 hours'
+                    """,
+                    (hashlib.sha256(email.encode()).hexdigest(),),
+                )
+                row = cur.fetchone()
+                return int(row["n"]) if row else 0
+    except Exception:
+        # Never block a fresh sign-up because bookkeeping is unavailable.
+        log.exception("Confirmation rate check failed")
+        return 0
+
+
+def _send_app_optin(
+    settings: Settings,
+    email: str,
+    data: dict[str, Any],
+    ip_hash: str | None,
+    *,
+    resend: bool = False,
+) -> None:
+    """Send listmonk's confirm link from the app when listmonk SMTP is blocked."""
+    subscriber_uuid = str(data.get("uuid") or "")
+    if not subscriber_uuid:
+        return
+    if str(data.get("status") or "") not in {"", "enabled"}:
+        return
+
+    list_uuid = ""
+    on_list = False
+    for item in data.get("lists") or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            list_id = int(item.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if list_id != settings.listmonk_list_id:
+            continue
+        on_list = True
+        if item.get("subscription_status") == "confirmed":
+            return
+        list_uuid = str(item.get("uuid") or "")
+        break
+
+    # Without the list UUID the listmonk opt-in page cannot confirm the right
+    # subscription, so sending the link would only confuse the reader.
+    if not on_list or not list_uuid:
+        return
+    if resend and _confirmation_count(email) >= MAX_CONFIRMATIONS_PER_DAY:
+        _audit(email, "signup", "confirmation_email_suppressed", ip_hash)
+        return
+
+    try:
+        send_optin_confirmation(
+            settings,
+            to_email=email,
+            subscriber_uuid=subscriber_uuid,
+            list_uuid=list_uuid,
+        )
+    except Exception as exc:
+        log.warning(
+            "Opt-in confirmation email failed: %s", redact(str(exc), email)
+        )
+        _audit(email, "signup", "confirmation_email_failed", ip_hash)
+        raise SignupUnavailable(
+            "We could not send the confirmation email. Try again shortly."
+        ) from exc
+    _audit(email, "signup", "confirmation_email_sent", ip_hash)
+
+
 def subscribe(
     email: str,
     name: str = "",
@@ -108,16 +194,46 @@ def subscribe(
         log.warning("listmonk signup failed: %s", exc)
         raise SignupUnavailable("Sign-up is temporarily unavailable.") from exc
 
+    data: dict[str, Any] = {}
     if response.status_code == 409:
         outcome = "already_exists"
+        if settings.send_optin_via_app:
+            try:
+                existing = subscriber(email)
+            except SignupUnavailable:
+                existing = None
+            if existing:
+                data = existing
     elif 200 <= response.status_code < 300:
         outcome = "queued"
+        try:
+            data = response.json().get("data", {})
+        except (TypeError, ValueError):
+            data = {}
+        # Some listmonk response shapes omit the list membership. Fetch it so
+        # the confirmation link still carries the right list UUID.
+        if settings.send_optin_via_app and not data.get("lists"):
+            try:
+                data = subscriber(email) or data
+            except SignupUnavailable:
+                pass
     elif response.status_code in {400, 422}:
-        log.warning("listmonk rejected signup: %s", response.text[:300])
+        log.warning(
+            "listmonk rejected signup: %s", redact(response.text[:300], email)
+        )
         raise SignupRejected("Enter a valid email address.")
     else:
         log.error("listmonk signup error %s", response.status_code)
         raise SignupUnavailable("Sign-up is temporarily unavailable.")
+
+    if settings.send_optin_via_app and data:
+        _send_app_optin(
+            settings,
+            email,
+            data,
+            ip_hash,
+            resend=response.status_code == 409,
+        )
 
     _audit(email, "signup", outcome, ip_hash)
     return {

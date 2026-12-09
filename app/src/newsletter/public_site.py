@@ -90,7 +90,7 @@ def _issue_rows(limit: int, offset: int = 0) -> list[dict]:
                 """
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
-                WHERE status IN ('approved', 'sent')
+                WHERE status IN ('approved', 'sending', 'sent')
                   AND issue_date <= CURRENT_DATE
                 ORDER BY issue_date DESC, created_at DESC
                 LIMIT %s OFFSET %s
@@ -107,7 +107,7 @@ def _issue_count() -> int:
                 """
                 SELECT count(*) AS n
                 FROM issues
-                WHERE status IN ('approved', 'sent')
+                WHERE status IN ('approved', 'sending', 'sent')
                   AND issue_date <= CURRENT_DATE
                 """
             )
@@ -121,7 +121,7 @@ def _issue_by_date(issue_date: date) -> dict | None:
                 """
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
-                WHERE issue_date = %s AND status IN ('approved', 'sent')
+                WHERE issue_date = %s AND status IN ('approved', 'sending', 'sent')
                 """,
                 (issue_date,),
             )
@@ -134,7 +134,7 @@ def _neighbours(issue_date: date) -> tuple[dict | None, dict | None]:
             cur.execute(
                 """
                 SELECT issue_date, subject FROM issues
-                WHERE status IN ('approved', 'sent') AND issue_date < %s
+                WHERE status IN ('approved', 'sending', 'sent') AND issue_date < %s
                 ORDER BY issue_date DESC LIMIT 1
                 """,
                 (issue_date,),
@@ -143,7 +143,7 @@ def _neighbours(issue_date: date) -> tuple[dict | None, dict | None]:
             cur.execute(
                 """
                 SELECT issue_date, subject FROM issues
-                WHERE status IN ('approved', 'sent') AND issue_date > %s
+                WHERE status IN ('approved', 'sending', 'sent') AND issue_date > %s
                 ORDER BY issue_date ASC LIMIT 1
                 """,
                 (issue_date,),
@@ -172,7 +172,7 @@ def search_issues(query: str, limit: int = 50) -> list[dict]:
                 """
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
-                WHERE status IN ('approved', 'sent')
+                WHERE status IN ('approved', 'sending', 'sent')
                   AND issue_date <= CURRENT_DATE
                   AND (
                     subject ILIKE %s ESCAPE '\\'

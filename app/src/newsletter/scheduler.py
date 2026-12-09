@@ -11,7 +11,7 @@ from newsletter.collector import collect
 from newsletter.config import get_settings
 from newsletter.housekeeping import purge_old_signup_events
 from newsletter.pipeline import run_pipeline
-from newsletter.sending import send_approved
+from newsletter.sending import refresh_delivery_status, send_approved
 
 log = logging.getLogger(__name__)
 _scheduler: BackgroundScheduler | None = None
@@ -30,6 +30,12 @@ def _collect_then_draft() -> str:
     """Collect first so the 05:30 draft always sees fresh items."""
     collect()
     return run_pipeline()
+
+
+def _send_cycle() -> list[str]:
+    """Reconcile started campaigns, then retry approved sends that failed."""
+    refresh_delivery_status()
+    return send_approved()
 
 
 def start_scheduler() -> BackgroundScheduler:
@@ -63,7 +69,7 @@ def start_scheduler() -> BackgroundScheduler:
         misfire_grace_time=3600,
     )
     scheduler.add_job(
-        lambda: _safe("send", send_approved),
+        lambda: _safe("send", _send_cycle),
         CronTrigger(minute="*/5", timezone=settings.tzinfo),
         id="send",
         max_instances=1,
