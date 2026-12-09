@@ -309,26 +309,33 @@ def account_page(request: Request) -> HTMLResponse:
         record = subscriber(email)
         if record:
             status = str(record.get("status", "unknown"))
-            if status == "enabled":
-                subscriptions = record.get("lists") or []
-                states = {
-                    str(item.get("subscription_status", "")).lower()
-                    for item in subscriptions
+            target = next(
+                (
+                    item
+                    for item in record.get("lists") or []
                     if isinstance(item, dict)
-                }
-                if "confirmed" in states:
-                    status = "enabled"
-                    status_label = "Confirmed"
-                elif "unconfirmed" in states:
-                    status = "pending"
-                    status_label = "Pending confirmation"
-                else:
-                    status = "enabled"
-                    status_label = "Subscribed"
-            elif status == "disabled":
-                status_label = "Unsubscribed"
-            elif status == "blocklisted":
+                    and str(item.get("id")) == str(settings.listmonk_list_id)
+                ),
+                None,
+            )
+            subscription_status = (
+                str(target.get("subscription_status", "")).lower()
+                if target
+                else ""
+            )
+            if status == "blocklisted":
                 status_label = "Blocked"
+            elif status == "disabled" or subscription_status == "unsubscribed":
+                status = "unsubscribed"
+                status_label = "Unsubscribed"
+            elif status == "enabled" and subscription_status == "confirmed":
+                status = "enabled"
+                status_label = "Confirmed"
+            elif status == "enabled" and subscription_status == "unconfirmed":
+                status = "pending"
+                status_label = "Pending confirmation"
+            elif status == "enabled":
+                status_label = "Subscribed"
             else:
                 status_label = status.replace("_", " ").capitalize()
         else:

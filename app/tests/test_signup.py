@@ -78,6 +78,7 @@ def test_app_sends_listmonk_optin_link_when_enabled(monkeypatch) -> None:
                     "id": 1,
                     "uuid": LIST_UUID,
                     "subscription_status": "unconfirmed",
+                    "optin": "double",
                 }
             ],
         },
@@ -111,6 +112,7 @@ def test_app_does_not_send_optin_when_disabled(monkeypatch) -> None:
                     "id": 1,
                     "uuid": LIST_UUID,
                     "subscription_status": "unconfirmed",
+                    "optin": "double",
                 }
             ],
         },
@@ -167,6 +169,7 @@ def test_optin_send_failure_is_reported_and_audited(monkeypatch) -> None:
                     "id": 1,
                     "uuid": LIST_UUID,
                     "subscription_status": "unconfirmed",
+                    "optin": "double",
                 }
             ],
         },
@@ -185,14 +188,16 @@ def test_optin_send_failure_is_reported_and_audited(monkeypatch) -> None:
 
 def test_optin_is_skipped_without_a_list_uuid(monkeypatch) -> None:
     configured = settings()
+    existing = {
+        "uuid": SUB_UUID,
+        "lists": [{"id": 1, "subscription_status": "unconfirmed", "optin": "double"}],
+    }
     install(
         monkeypatch,
         configured=configured,
-        data={
-            "uuid": SUB_UUID,
-            "lists": [{"id": 1, "subscription_status": "unconfirmed"}],
-        },
+        data=existing,
     )
+    monkeypatch.setattr(signup, "subscriber", lambda email: existing)
     calls = []
     monkeypatch.setattr(
         signup,
@@ -217,6 +222,7 @@ def _existing_unconfirmed(monkeypatch) -> None:
                     "id": 1,
                     "uuid": LIST_UUID,
                     "subscription_status": "unconfirmed",
+                    "optin": "double",
                 }
             ],
         },
@@ -295,6 +301,7 @@ def test_duplicate_signup_uses_lookup_and_resends_confirmation(monkeypatch) -> N
                     "id": 1,
                     "uuid": LIST_UUID,
                     "subscription_status": "unconfirmed",
+                    "optin": "double",
                 }
             ],
         },
@@ -314,3 +321,146 @@ def test_duplicate_signup_uses_lookup_and_resends_confirmation(monkeypatch) -> N
     assert calls[0]["subscriber_uuid"] == SUB_UUID
     assert calls[0]["list_uuid"] == LIST_UUID
     assert "confirmation_email_sent" in events
+
+
+def test_voluntary_resubscribe_requires_fresh_double_optin(monkeypatch) -> None:
+    configured = settings()
+    install(monkeypatch, configured=configured, data={}, status=409)
+    current = {
+        "id": 7,
+        "uuid": SUB_UUID,
+        "status": "disabled",
+        "lists": [
+            {
+                "id": 1,
+                "uuid": LIST_UUID,
+                "optin": "double",
+                "subscription_status": "confirmed",
+            }
+        ],
+    }
+    refreshed = {
+        **current,
+        "status": "enabled",
+        "lists": [
+            {
+                "id": 1,
+                "uuid": LIST_UUID,
+                "optin": "double",
+                "subscription_status": "unconfirmed",
+            }
+        ],
+    }
+    lookups = iter([current, refreshed])
+    monkeypatch.setattr(signup, "subscriber", lambda email: next(lookups))
+    monkeypatch.setattr(signup, "_confirmation_count", lambda email: 0)
+    writes = []
+    monkeypatch.setattr(
+        signup,
+        "_write_listmonk",
+        lambda settings, method, path, payload, email: writes.append(
+            (method, path, payload)
+        ),
+    )
+    confirmations = []
+    monkeypatch.setattr(
+        signup,
+        "send_optin_confirmation",
+        lambda *args, **kwargs: confirmations.append(kwargs),
+    )
+
+    signup.subscribe("reader@example.com")
+
+    assert writes == [
+        (
+            "put",
+            "/api/subscribers/lists",
+            {
+                "ids": [7],
+                "action": "add",
+                "target_list_ids": [1],
+                "status": "unconfirmed",
+            },
+        ),
+        ("patch", "/api/subscribers/7", {"status": "enabled"}),
+    ]
+    assert confirmations and confirmations[0]["list_uuid"] == LIST_UUID
+
+
+def test_blocklisted_subscriber_cannot_resubscribe_automatically(monkeypatch) -> None:
+    install(monkeypatch, configured=settings(), data={}, status=409)
+    monkeypatch.setattr(
+        signup,
+        "subscriber",
+        lambda email: {
+            "id": 7,
+            "uuid": SUB_UUID,
+            "status": "blocklisted",
+            "lists": [
+                {
+                    "id": 1,
+                    "uuid": LIST_UUID,
+                    "optin": "double",
+                    "subscription_status": "unsubscribed",
+                }
+            ],
+        },
+    )
+    writes = []
+    monkeypatch.setattr(
+        signup,
+        "_write_listmonk",
+        lambda *args, **kwargs: writes.append(args),
+    )
+    confirmations = []
+    monkeypatch.setattr(
+        signup,
+        "send_optin_confirmation",
+        lambda *args, **kwargs: confirmations.append(args),
+    )
+
+    signup.subscribe("reader@example.com")
+
+    assert writes == []
+    assert confirmations == []
+
+
+def test_website_unsubscribe_marks_native_list_membership(
+    monkeypatch,
+) -> None:
+    configured = settings()
+    monkeypatch.setattr(signup, "get_settings", lambda: configured)
+    monkeypatch.setattr(
+        signup,
+        "subscriber",
+        lambda email: {"id": 7, "status": "enabled"},
+    )
+    writes = []
+    events = []
+    monkeypatch.setattr(
+        signup,
+        "_write_listmonk",
+        lambda settings, method, path, payload, email: writes.append(
+            (method, path, payload)
+        ),
+    )
+    monkeypatch.setattr(
+        signup,
+        "_audit",
+        lambda email, action, outcome, ip_hash=None: events.append(outcome),
+    )
+
+    assert signup.unsubscribe("reader@example.com") is True
+
+    assert writes == [
+        (
+            "put",
+            "/api/subscribers/lists",
+            {
+                "ids": [7],
+                "action": "unsubscribe",
+                "target_list_ids": [1],
+            },
+        )
+    ]
+    assert events == ["list_unsubscribed"]

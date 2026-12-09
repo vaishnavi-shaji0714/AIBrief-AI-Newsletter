@@ -28,7 +28,7 @@ import secrets
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid, parseaddr
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request
@@ -101,6 +101,10 @@ class MessengerDeliveryError(MessengerError):
     public_message = "SMTP delivery failed"
 
 
+class MessengerSkipped(MessengerError):
+    public_message = "Recipient is no longer eligible"
+
+
 def _sanitized_validation_fields(exc: ValidationError) -> list[str]:
     """Field paths and error types only; never values, bodies, or inputs."""
     fields: list[str] = []
@@ -147,7 +151,7 @@ class Recipient(BaseModel):
     name: str = ""
     # listmonk serializes an empty attribute map as JSON null.
     attribs: dict[str, Any] | None = None
-    status: str = "enabled"
+    status: Literal["enabled", "disabled", "blocklisted"] = "enabled"
 
     @field_validator("email")
     @classmethod
@@ -156,14 +160,6 @@ class Recipient(BaseModel):
         if not valid_email(value):
             raise ValueError("invalid recipient email")
         return value
-
-    @field_validator("status")
-    @classmethod
-    def _enabled(cls, value: str) -> str:
-        if value != "enabled":
-            raise ValueError("recipient is not enabled")
-        return value
-
 
 class Campaign(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
@@ -226,6 +222,7 @@ class MessengerPayload(BaseModel):
 class Claim:
     should_send: bool
     duplicate: bool = False
+    skipped: bool = False
     reason: str = ""
 
 
@@ -280,6 +277,12 @@ def claim_send(
                     return Claim(True)
                 if existing["status"] == "sent":
                     return Claim(False, duplicate=True)
+                if existing["status"] == "skipped":
+                    return Claim(
+                        False,
+                        skipped=True,
+                        reason=existing.get("error") or "",
+                    )
                 if existing["status"] == "sending" and not existing["stale"]:
                     return Claim(False, reason="a send is already in progress")
                 if int(existing["attempts"]) >= MAX_ATTEMPTS:
@@ -340,6 +343,24 @@ def mark_failed(campaign_uuid: str, subscriber_uuid: str, error: str) -> None:
         log.exception("Failed to record messenger failure")
 
 
+def mark_skipped(
+    campaign_uuid: str, subscriber_uuid: str, reason: str
+) -> None:
+    try:
+        with connection("app") as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE messenger_sends
+                    SET status = 'skipped', error = %s, updated_at = now()
+                    WHERE campaign_uuid = %s AND subscriber_uuid = %s
+                    """,
+                    (reason[:200], campaign_uuid, subscriber_uuid),
+                )
+    except Exception:
+        log.exception("Failed to record messenger skip")
+
+
 def _verify_recipient(settings: Settings, recipient: Recipient) -> None:
     """Fail closed unless listmonk says this address is confirmed and enabled.
 
@@ -366,16 +387,16 @@ def _verify_recipient(settings: Settings, recipient: Recipient) -> None:
         raise MessengerUnavailable("Recipient verification failed") from exc
 
     if not row:
-        raise MessengerRejected("recipient is not a subscriber")
+        raise MessengerSkipped("recipient is not subscribed")
     wanted_uuid = str(recipient.uuid).lower()
     if str(row.get("uuid", "")).strip().lower() != wanted_uuid:
         raise MessengerRejected("recipient does not match the subscriber")
     if str(row.get("email", "")).strip().lower() != recipient.email:
         raise MessengerRejected("recipient does not match the subscriber")
     if str(row.get("status", "")) != "enabled":
-        raise MessengerRejected("recipient is not enabled")
+        raise MessengerSkipped("subscriber is not enabled")
 
-    confirmed = False
+    membership_status = ""
     for item in row.get("lists") or []:
         if not isinstance(item, dict):
             continue
@@ -383,14 +404,11 @@ def _verify_recipient(settings: Settings, recipient: Recipient) -> None:
             list_id = int(item.get("id"))
         except (TypeError, ValueError):
             continue
-        if (
-            list_id == settings.listmonk_list_id
-            and item.get("subscription_status") == "confirmed"
-        ):
-            confirmed = True
+        if list_id == settings.listmonk_list_id:
+            membership_status = str(item.get("subscription_status") or "")
             break
-    if not confirmed:
-        raise MessengerRejected("recipient is not confirmed on the newsletter list")
+    if membership_status != "confirmed":
+        raise MessengerSkipped("recipient is not confirmed on the newsletter list")
 
 
 def _sender_allowed(settings: Settings, payload: MessengerPayload) -> bool:
@@ -435,12 +453,29 @@ def _deliver(
     if not claim.should_send:
         if claim.duplicate:
             return "duplicate"
+        if claim.skipped:
+            return "skipped"
         raise MessengerBusy(claim.reason)
 
     try:
+        if recipient.status != "enabled":
+            raise MessengerSkipped("subscriber is not enabled")
         _verify_recipient(settings, recipient)
         message = _build_message(settings, payload, recipient)
         _smtp_send(settings, message, timeout=15)
+    except MessengerSkipped as exc:
+        mark_skipped(
+            str(payload.campaign.uuid),
+            str(recipient.uuid),
+            str(exc),
+        )
+        log.info(
+            "Messenger skipped correlation_id=%s campaign=%s subscriber=%s",
+            correlation_id,
+            payload.campaign.uuid,
+            recipient.uuid,
+        )
+        return "skipped"
     except MessengerError:
         mark_failed(
             str(payload.campaign.uuid),
@@ -560,6 +595,7 @@ async def messenger(request: Request) -> JSONResponse:
 
     sent = 0
     duplicates = 0
+    skipped = 0
     failures = 0
     first_error: MessengerError | None = None
 
@@ -580,6 +616,8 @@ async def messenger(request: Request) -> JSONResponse:
             continue
         if outcome == "duplicate":
             duplicates += 1
+        elif outcome == "skipped":
+            skipped += 1
         else:
             sent += 1
 
@@ -594,6 +632,7 @@ async def messenger(request: Request) -> JSONResponse:
                 "ok": False,
                 "sent": sent,
                 "duplicates": duplicates,
+                "skipped": skipped,
                 "failed": failures,
                 "error": (
                     first_error.public_message
@@ -617,6 +656,7 @@ async def messenger(request: Request) -> JSONResponse:
             "ok": True,
             "sent": sent,
             "duplicates": duplicates,
+            "skipped": skipped,
             "correlation_id": correlation_id,
         },
         status_code=200,

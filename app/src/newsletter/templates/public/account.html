@@ -32,8 +32,8 @@
           <button type="submit" class="button-ghost">Unsubscribe from the newsletter</button>
         </form>
         <p class="fine">Unsubscribe works immediately. You can subscribe again at any time.</p>
-      {% elif status == 'disabled' %}
-        <p class="fine">This address is unsubscribed. <a href="/#subscribe">Subscribe again</a> if you want the newsletter.</p>
+      {% elif status == 'unsubscribed' %}
+        <p class="fine">This address is unsubscribed. <a href="/#subscribe">Subscribe again</a> if you want the newsletter. We will send a fresh confirmation link before restoring delivery.</p>
       {% elif status == 'unavailable' %}
         <p class="fine">Subscription tools are not configured on this server. Email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> to change your subscription.</p>
       {% endif %}

@@ -173,8 +173,8 @@ def _send_issue_row(settings: Settings, conn, row: dict) -> None:
         )
 
 
-def _ledger_counts(campaign_uuid: str) -> tuple[int, int, int]:
-    """Return (sent, failed, pending) messenger rows for one campaign.
+def _ledger_counts(campaign_uuid: str) -> tuple[int, int, int, int]:
+    """Return (sent, failed, skipped, pending) messenger rows for a campaign.
 
     These rows are written by the app's own messenger, so they are the source
     of truth for delivery. listmonk's ``finished`` status only means its queue
@@ -187,6 +187,7 @@ def _ledger_counts(campaign_uuid: str) -> tuple[int, int, int]:
                 SELECT
                     count(*) FILTER (WHERE status = 'sent')    AS sent,
                     count(*) FILTER (WHERE status = 'failed')  AS failed,
+                    count(*) FILTER (WHERE status = 'skipped')  AS skipped,
                     count(*) FILTER (WHERE status = 'sending') AS pending
                 FROM messenger_sends
                 WHERE campaign_uuid = %s
@@ -197,17 +198,18 @@ def _ledger_counts(campaign_uuid: str) -> tuple[int, int, int]:
     return (
         int(row.get("sent") or 0),
         int(row.get("failed") or 0),
+        int(row.get("skipped") or 0),
         int(row.get("pending") or 0),
     )
 
 
 def _delivery_outcome(
-    summary: dict, sent: int, failed: int, pending: int
+    summary: dict, sent: int, failed: int, skipped: int, pending: int
 ) -> tuple[str, str | None]:
     """Map listmonk's expected count and our ledger to a truthful outcome.
 
     Returns ``(status, error)`` where status is ``sent``, ``partial``,
-    ``failed``, or ``sending`` (unknown / not yet safe to resolve).
+    ``failed``, ``skipped``, or ``sending`` (unknown / not yet safe to resolve).
     """
     if pending > 0:
         return (
@@ -219,7 +221,7 @@ def _delivery_outcome(
 
     expected = summary.get("to_send")
     if expected is None:
-        recorded = sent + failed
+        recorded = sent + failed + skipped
         if recorded == 0:
             return (
                 "sending",
@@ -230,28 +232,38 @@ def _delivery_outcome(
         expected = recorded
 
     if expected == 0:
-        if sent + failed == 0:
+        if sent + failed + skipped == 0:
             return (
                 "failed",
                 "Delivery failed: listmonk reported zero expected recipients.",
             )
-        expected = sent + failed
+        expected = sent + failed + skipped
 
     if sent >= expected:
         return "sent", None
 
-    missing = max(expected - sent - failed, 0)
+    missing = max(expected - sent - failed - skipped, 0)
+    if sent == 0 and skipped == expected and failed == 0 and pending == 0:
+        return (
+            "skipped",
+            f"No messages delivered: all {skipped} expected recipients were "
+            "skipped because they were no longer eligible or had withdrawn consent.",
+        )
     if sent == 0:
         detail = f"0 of {expected} recipients delivered by the messenger"
         if failed:
-            detail += f"; {failed} failed"
+            detail += f"; {failed} delivery error(s)"
+        if skipped:
+            detail += f"; {skipped} intentionally skipped for consent or eligibility"
         if missing:
             detail += f"; {missing} never reached the messenger"
         return "failed", f"Delivery failed: {detail}."
 
     detail = f"{sent} of {expected} recipients delivered"
     if failed:
-        detail += f"; {failed} failed"
+        detail += f"; {failed} delivery error(s)"
+    if skipped:
+        detail += f"; {skipped} intentionally skipped for consent or eligibility"
     if missing:
         detail += f"; {missing} never reached the messenger"
     return "partial", f"Partial delivery: {detail}."
@@ -374,7 +386,7 @@ def refresh_delivery_status(
             continue
 
         try:
-            sent, failed, pending = _ledger_counts(campaign_uuid)
+            sent, failed, skipped, pending = _ledger_counts(campaign_uuid)
         except Exception:
             log.warning(
                 "Could not read messenger delivery records for issue %s",
@@ -382,7 +394,9 @@ def refresh_delivery_status(
             )
             continue
 
-        outcome, message = _delivery_outcome(summary, sent, failed, pending)
+        outcome, message = _delivery_outcome(
+            summary, sent, failed, skipped, pending
+        )
 
         with connection("app") as conn:
             with conn.cursor() as cur:

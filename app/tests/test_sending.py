@@ -223,6 +223,39 @@ def test_finished_campaign_with_partial_delivery_is_partial(
     assert "1 of 2 recipients" in params[1]
 
 
+def test_finished_campaign_reports_consent_skip_separately(monkeypatch) -> None:
+    conn = install(
+        monkeypatch,
+        row=refresh_row(),
+        ledger={"sent": 1, "failed": 0, "skipped": 1, "pending": 0},
+        campaign=summary(),
+    )
+
+    completed = sending.refresh_delivery_status()
+
+    assert completed == [ISSUE_ID]
+    sql, params = last_update(conn)
+    assert params[0] == "partial"
+    assert "1 intentionally skipped for consent or eligibility" in params[1]
+    assert "delivery error" not in params[1]
+
+
+def test_finished_campaign_with_only_consent_skips_is_skipped(monkeypatch) -> None:
+    conn = install(
+        monkeypatch,
+        row=refresh_row(),
+        ledger={"sent": 0, "failed": 0, "skipped": 2, "pending": 0},
+        campaign=summary(),
+    )
+
+    completed = sending.refresh_delivery_status()
+
+    assert completed == [ISSUE_ID]
+    _, params = last_update(conn)
+    assert params[0] == "skipped"
+    assert "all 2 expected recipients were skipped" in params[1]
+
+
 def test_finished_campaign_with_a_pending_send_stays_unknown(
     monkeypatch,
 ) -> None:

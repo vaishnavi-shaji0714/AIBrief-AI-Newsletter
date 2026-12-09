@@ -187,6 +187,7 @@ def review_index(
         "sent",
         "failed",
         "partial",
+        "skipped",
         "discarded",
     }:
         status_filter = "all"
@@ -469,6 +470,13 @@ def review_refresh(
                 else "some recipients failed."
             )
             message = f"Delivery partially completed: {detail}"
+        elif status == "skipped":
+            detail = (
+                str(row["send_error"])
+                if row and row["send_error"]
+                else "all recipients were excluded by consent or eligibility checks."
+            )
+            message = f"Delivery skipped: {detail}"
         elif completed:
             message = "Delivery status updated."
         else:

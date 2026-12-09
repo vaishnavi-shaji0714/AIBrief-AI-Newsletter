@@ -114,6 +114,7 @@ def install_delivery(
     monkeypatch.setattr(
         messenger, "mark_failed", lambda *args: failed.append(args)
     )
+    monkeypatch.setattr(messenger, "mark_skipped", lambda *args: None)
     return sent, failed
 
 
@@ -222,6 +223,29 @@ def test_ineligible_recipient_status_is_rejected(monkeypatch) -> None:
 
     assert response.status_code == 422
     assert sent == []
+
+
+def test_disabled_listmonk_status_is_accepted_and_skipped(monkeypatch) -> None:
+    sent, failed = install_delivery(monkeypatch)
+    skipped = []
+    monkeypatch.setattr(
+        messenger, "mark_skipped", lambda *args: skipped.append(args)
+    )
+    http = client(monkeypatch)
+    recipient = dict(payload()["recipients"][0], status="disabled")
+
+    response = http.post(
+        "/api/messenger",
+        json=payload(recipients=[recipient]),
+        headers=auth(),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["sent"] == 0
+    assert response.json()["skipped"] == 1
+    assert sent == []
+    assert failed == []
+    assert skipped and "not enabled" in skipped[0][2]
 
 
 def test_invalid_recipient_email_is_rejected(monkeypatch) -> None:
@@ -518,7 +542,31 @@ def test_recipient_verification_rejects_unconfirmed_membership(monkeypatch) -> N
         ),
     )
 
-    with pytest.raises(messenger.MessengerRejected):
+    with pytest.raises(messenger.MessengerSkipped):
+        messenger._verify_recipient(settings(), recipient())
+
+
+def test_recipient_verification_skips_unsubscribed_membership(monkeypatch) -> None:
+    monkeypatch.setattr(
+        messenger,
+        "find_subscriber",
+        lambda *args, **kwargs: verified_row(
+            lists=[{"id": 1, "subscription_status": "unsubscribed"}]
+        ),
+    )
+
+    with pytest.raises(messenger.MessengerSkipped):
+        messenger._verify_recipient(settings(), recipient())
+
+
+def test_recipient_verification_skips_disabled_subscriber(monkeypatch) -> None:
+    monkeypatch.setattr(
+        messenger,
+        "find_subscriber",
+        lambda *args, **kwargs: verified_row(status="disabled"),
+    )
+
+    with pytest.raises(messenger.MessengerSkipped):
         messenger._verify_recipient(settings(), recipient())
 
 

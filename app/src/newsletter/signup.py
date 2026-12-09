@@ -120,26 +120,20 @@ def _send_app_optin(
     if str(data.get("status") or "") not in {"", "enabled"}:
         return
 
-    list_uuid = ""
-    on_list = False
-    for item in data.get("lists") or []:
-        if not isinstance(item, dict):
-            continue
-        try:
-            list_id = int(item.get("id"))
-        except (TypeError, ValueError):
-            continue
-        if list_id != settings.listmonk_list_id:
-            continue
-        on_list = True
-        if item.get("subscription_status") == "confirmed":
-            return
-        list_uuid = str(item.get("uuid") or "")
-        break
+    item = _list_subscription(data, settings.listmonk_list_id)
+    if not item:
+        return
+    if item.get("subscription_status") == "confirmed":
+        return
+    if item.get("optin") != "double":
+        raise SignupUnavailable(
+            "The newsletter list must use double opt-in confirmation."
+        )
+    list_uuid = str(item.get("uuid") or "")
 
     # Without the list UUID the listmonk opt-in page cannot confirm the right
     # subscription, so sending the link would only confuse the reader.
-    if not on_list or not list_uuid:
+    if not list_uuid:
         return
     if resend and _confirmation_count(email) >= MAX_CONFIRMATIONS_PER_DAY:
         _audit(email, "signup", "confirmation_email_suppressed", ip_hash)
@@ -160,6 +154,141 @@ def _send_app_optin(
         raise SignupUnavailable(
             "We could not send the confirmation email. Try again shortly."
         ) from exc
+    _audit(email, "signup", "confirmation_email_sent", ip_hash)
+
+
+def _list_subscription(
+    data: dict[str, Any], list_id: int | None
+) -> dict[str, Any] | None:
+    if not list_id:
+        return None
+    for item in data.get("lists") or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            matches = int(item.get("id")) == list_id
+        except (TypeError, ValueError):
+            continue
+        if matches:
+            return item
+    return None
+
+
+def _write_listmonk(
+    settings: Settings,
+    method: str,
+    path: str,
+    payload: dict[str, Any],
+    email: str,
+) -> None:
+    try:
+        with httpx.Client(timeout=20, auth=_auth(settings)) as client:
+            response = getattr(client, method)(
+                f"{_base(settings)}{path}", json=payload
+            )
+    except httpx.HTTPError as exc:
+        log.warning("listmonk subscriber update failed: %s", redact(str(exc), email))
+        raise SignupUnavailable("Subscription update failed. Try again.") from exc
+    if response.status_code >= 400:
+        log.warning(
+            "listmonk subscriber update failed: %s", response.status_code
+        )
+        raise SignupUnavailable("Subscription update failed. Try again.")
+
+
+def _prepare_resubscription(
+    settings: Settings, email: str, data: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Re-enable only an explicit resubscription, with a fresh double opt-in."""
+    status = str(data.get("status") or "")
+    if status == "blocklisted":
+        return None
+    if status not in {"enabled", "disabled"}:
+        raise SignupUnavailable("This subscription cannot be changed online.")
+
+    item = _list_subscription(data, settings.listmonk_list_id)
+    subscription_status = (
+        str(item.get("subscription_status") or "") if item else ""
+    )
+    needs_confirmation = status == "disabled" or subscription_status in {
+        "",
+        "unsubscribed",
+    }
+    if not needs_confirmation:
+        return data
+    if not item or item.get("optin") != "double":
+        raise SignupUnavailable(
+            "A fresh confirmation requires a double opt-in newsletter list."
+        )
+
+    try:
+        subscriber_id = int(data["id"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SignupUnavailable("Subscription update failed. Try again.") from exc
+
+    if subscription_status != "unconfirmed":
+        _write_listmonk(
+            settings,
+            "put",
+            "/api/subscribers/lists",
+            {
+                "ids": [subscriber_id],
+                "action": "add",
+                "target_list_ids": [settings.listmonk_list_id],
+                "status": "unconfirmed",
+            },
+            email,
+        )
+    if status == "disabled":
+        _write_listmonk(
+            settings,
+            "patch",
+            f"/api/subscribers/{subscriber_id}",
+            {"status": "enabled"},
+            email,
+        )
+
+    refreshed = subscriber(email)
+    refreshed_item = _list_subscription(refreshed or {}, settings.listmonk_list_id)
+    if (
+        not refreshed
+        or refreshed.get("status") != "enabled"
+        or not refreshed_item
+        or refreshed_item.get("subscription_status") != "unconfirmed"
+    ):
+        raise SignupUnavailable("Subscription update failed. Try again.")
+    return refreshed
+
+
+def _send_listmonk_optin(
+    settings: Settings,
+    email: str,
+    data: dict[str, Any],
+    ip_hash: str | None,
+    *,
+    resend: bool,
+) -> None:
+    item = _list_subscription(data, settings.listmonk_list_id)
+    if (
+        not item
+        or item.get("subscription_status") != "unconfirmed"
+        or item.get("optin") != "double"
+    ):
+        return
+    if resend and _confirmation_count(email) >= MAX_CONFIRMATIONS_PER_DAY:
+        _audit(email, "signup", "confirmation_email_suppressed", ip_hash)
+        return
+    try:
+        subscriber_id = int(data["id"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SignupUnavailable("Could not send the confirmation email.") from exc
+    _write_listmonk(
+        settings,
+        "post",
+        f"/api/subscribers/{subscriber_id}/optin",
+        {},
+        email,
+    )
     _audit(email, "signup", "confirmation_email_sent", ip_hash)
 
 
@@ -198,26 +327,25 @@ def subscribe(
     data: dict[str, Any] = {}
     if response.status_code == 409:
         outcome = "already_exists"
-        if settings.send_optin_via_app:
-            try:
-                existing = subscriber(email)
-            except SignupUnavailable:
-                existing = None
-            if existing:
-                data = existing
+        data = subscriber(email) or {}
+        if not data:
+            raise SignupUnavailable("Subscription update failed. Try again.")
+        data = _prepare_resubscription(settings, email, data) or {}
     elif 200 <= response.status_code < 300:
         outcome = "queued"
         try:
             data = response.json().get("data", {})
         except (TypeError, ValueError):
             data = {}
-        # Some listmonk response shapes omit the list membership. Fetch it so
-        # the confirmation link still carries the right list UUID.
-        if settings.send_optin_via_app and not data.get("lists"):
-            try:
-                data = subscriber(email) or data
-            except SignupUnavailable:
-                pass
+        membership = _list_subscription(data, settings.listmonk_list_id)
+        if settings.send_optin_via_app and (
+            not membership
+            or not membership.get("uuid")
+            or membership.get("subscription_status") is None
+        ):
+            data = subscriber(email) or {}
+            if not data:
+                raise SignupUnavailable("Subscriber confirmation is unavailable.")
     elif response.status_code in {400, 422}:
         log.warning(
             "listmonk rejected signup: %s", redact(response.text[:300], email)
@@ -227,20 +355,23 @@ def subscribe(
         log.error("listmonk signup error %s", response.status_code)
         raise SignupUnavailable("Sign-up is temporarily unavailable.")
 
-    if settings.send_optin_via_app and data:
-        _send_app_optin(
-            settings,
-            email,
-            data,
-            ip_hash,
-            resend=response.status_code == 409,
-        )
+    if data:
+        resend = response.status_code == 409
+        if settings.send_optin_via_app:
+            _send_app_optin(settings, email, data, ip_hash, resend=resend)
+        elif resend:
+            _send_listmonk_optin(
+                settings, email, data, ip_hash, resend=True
+            )
 
     _audit(email, "signup", outcome, ip_hash)
     return {
         "ok": True,
         "outcome": outcome,
-        "message": "Check your inbox to confirm. The link expires in 24 hours.",
+        "message": (
+            "If you can subscribe, check your inbox for a confirmation link. "
+            "The link expires in 24 hours."
+        ),
     }
 
 
@@ -269,19 +400,25 @@ def subscriber(email: str) -> dict[str, Any] | None:
 
 
 def unsubscribe(email: str) -> bool:
-    """Disable a subscriber so no further campaigns are delivered."""
+    """Unsubscribe from the newsletter list without changing subscriber history."""
     settings = get_settings()
     record = subscriber(email)
     if not record:
         return False
-    url = f"{_base(settings)}/api/subscribers/{record['id']}"
     try:
-        with httpx.Client(timeout=20, auth=_auth(settings)) as client:
-            response = client.patch(url, json={"status": "disabled"})
-    except httpx.HTTPError as exc:
+        subscriber_id = int(record["id"])
+    except (KeyError, TypeError, ValueError) as exc:
         raise SignupUnavailable("Unsubscribe failed. Try again.") from exc
-    if response.status_code >= 400:
-        log.warning("listmonk unsubscribe failed: %s", response.status_code)
-        raise SignupUnavailable("Unsubscribe failed. Try again.")
-    _audit(email, "unsubscribe", "disabled")
+    _write_listmonk(
+        settings,
+        "put",
+        "/api/subscribers/lists",
+        {
+            "ids": [subscriber_id],
+            "action": "unsubscribe",
+            "target_list_ids": [settings.listmonk_list_id],
+        },
+        email,
+    )
+    _audit(email, "unsubscribe", "list_unsubscribed")
     return True

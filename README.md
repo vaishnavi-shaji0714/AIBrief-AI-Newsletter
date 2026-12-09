@@ -279,6 +279,8 @@ the actual SMTP send through the existing Gmail/Workspace credentials.
    # Run 002 on its own: ALTER TYPE ... ADD VALUE cannot add and use a value
    # in the same transaction.
    psql "$env:DATABASE_URL" -f db/migrations/002_delivery_outcomes.sql
+   # Run 003 separately before deploying the skipped-outcome handling.
+   psql "$env:DATABASE_URL" -f db/migrations/003_skipped_delivery_outcomes.sql
    ```
 
    The migration also grants the least-privilege `newsletter_app` role access
@@ -310,12 +312,12 @@ the actual SMTP send through the existing Gmail/Workspace credentials.
    campaigns are updated in place the first time they are sent; a campaign that
    has already started with a different messenger is never rewritten.
 
-4. The listmonk API user needs `subscribers:get` and read access to the
-   `LISTMONK_LIST_ID` list, plus the campaign permissions already used by the
-   app. It does **not** need `subscribers:sql_query`; subscriber lookups use
-   listmonk's documented `search` parameter and match the address exactly in
-   the app. The messenger endpoint fails closed if it cannot verify a
-   recipient.
+4. The listmonk API user needs subscriber read/manage permissions and manage
+   access to the `LISTMONK_LIST_ID` list, plus the campaign permissions already
+   used by the app. It does **not** need `subscribers:sql_query`; subscriber
+   lookups use listmonk's documented `search` parameter and match the address
+   exactly in the app. The messenger endpoint fails closed if it cannot verify
+   a recipient.
 
 What the endpoint enforces:
 
@@ -330,8 +332,20 @@ What the endpoint enforces:
 - The sender is always `FROM_NAME` / `FROM_EMAIL`. A payload that tries to
   override the sender is rejected.
 - Each recipient must be `enabled` and confirmed on `LISTMONK_LIST_ID`,
-  checked against the listmonk API on every request. Disabled, blocklisted,
-  unconfirmed, or mismatched subscribers are never emailed.
+  checked against the listmonk API on every request. Consent/eligibility
+  exclusions are recorded as `skipped`, never as delivered or as SMTP errors.
+  listmonk v6.2.0 campaign selection excludes blocklisted and list-unsubscribed
+  subscribers, but does not exclude globally disabled subscribers. Therefore
+  the endpoint accepts Listmonk's valid `disabled`/`blocklisted` payload status
+  and records those recipients as skipped without attempting SMTP.
+- The website unsubscribe updates the newsletter list membership to
+  `unsubscribed` through listmonk's native subscriber-list API. This preserves
+  the subscriber and campaign history and excludes them from future campaigns.
+  The website's subscribe form can resubscribe an unsubscribed/disabled reader
+  only by resetting the double-opt-in list membership to `unconfirmed`; it
+  enables a previously disabled record only after that explicit request.
+  Blocklisted subscribers are never automatically restored. A fresh confirmation
+  is required before delivery resumes.
 - One SMTP message per recipient. The rendered body is sent unchanged, so
   listmonk's per-subscriber unsubscribe link survives. If listmonk ever forwards
   the body before rendering, a remaining `{{ UnsubscribeURL }}` placeholder is
@@ -354,8 +368,10 @@ alone is never treated as proof of delivery. The `/review` refresh button and
 `messenger_sends` ledger and listmonk's expected recipient count:
 
 - all expected recipients delivered → `sent`
-- some delivered → `partial`, with counts in the send error
-- none delivered → `failed`, with counts in the send error
+- some delivered, with failures/skips/missing recipients → `partial`, with
+  delivery-error and consent-skip counts distinguished
+- all expected recipients intentionally skipped → `skipped` (no SMTP attempt)
+- none delivered and at least one delivery error or missing request → `failed`
 - a pending/stale claim, a missing campaign UUID, or a missing expected count →
   remains `sending` with an explicit error so a false success is impossible
 

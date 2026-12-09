@@ -16,7 +16,7 @@ CREATE TABLE items (
 CREATE INDEX items_published_idx ON items (published_at DESC NULLS LAST);
 CREATE INDEX items_fetched_idx ON items (fetched_at DESC);
 
-CREATE TYPE issue_status AS ENUM ('draft', 'approved', 'sending', 'sent', 'partial', 'failed', 'discarded');
+CREATE TYPE issue_status AS ENUM ('draft', 'approved', 'sending', 'sent', 'partial', 'failed', 'skipped', 'discarded');
 CREATE TYPE issue_channel AS ENUM ('practice', 'live');
 
 CREATE TABLE issues (
@@ -95,7 +95,7 @@ CREATE TABLE messenger_sends (
     subscriber_uuid uuid        NOT NULL,
     email_hash      text        NOT NULL,
     status          text        NOT NULL DEFAULT 'sending'
-        CHECK (status IN ('sending', 'sent', 'failed')),
+        CHECK (status IN ('sending', 'sent', 'failed', 'skipped')),
     attempts        integer     NOT NULL DEFAULT 1,
     message_id      text,
     error           text,

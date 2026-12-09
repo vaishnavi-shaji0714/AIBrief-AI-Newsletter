@@ -171,8 +171,8 @@
         {% elif row.status == 'partial' %}
           <p class="hint">
             Partial delivery. Some recipients were delivered, but at least one
-            messenger send failed or never reached the app. The exact counts are
-            in the send error above.
+            recipient was skipped, failed, or never reached the app. The exact
+            counts distinguish consent exclusions from delivery errors above.
             <a href="/archive/{{ issue.issue_date }}">View it on the public site</a>.
           </p>
         {% elif row.status == 'failed' %}
@@ -180,6 +180,12 @@
             Delivery failed. listmonk finished the campaign, but the app's
             messenger recorded no successful deliveries. Check the send error
             above and the listmonk/messenger logs before resending.
+          </p>
+        {% elif row.status == 'skipped' %}
+          <p class="hint">
+            No messages were sent because every campaign recipient was excluded
+            by current consent or eligibility checks. No SMTP delivery was
+            attempted.
           </p>
         {% elif row.status == 'discarded' %}
           <p class="hint">This issue was discarded. Generate a new draft instead.</p>

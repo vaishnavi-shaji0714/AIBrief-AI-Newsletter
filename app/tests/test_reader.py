@@ -55,6 +55,56 @@ def test_account_requires_a_session(monkeypatch) -> None:
         assert response.headers["location"] == "/login"
 
 
+def test_unsubscribed_account_offers_double_optin_resubscription(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "listmonk_list_id", 1)
+    monkeypatch.setattr(
+        reader,
+        "subscriber",
+        lambda email: {
+            "status": "disabled",
+            "lists": [
+                {"id": 1, "subscription_status": "confirmed"}
+            ],
+        },
+    )
+    code, token = create_login_code("reader@example.com", "test-secret", ttl_minutes=10)
+    with _client(monkeypatch) as client:
+        client.post(
+            "/login/code",
+            data={"token": token, "code": code, "email": "reader@example.com"},
+            follow_redirects=False,
+        )
+
+        response = client.get("/account")
+
+    assert response.status_code == 200
+    assert "Unsubscribed" in response.text
+    assert "Subscribe again" in response.text
+    assert "fresh confirmation link" in response.text
+
+
+def test_account_unsubscribe_uses_authenticated_website_action(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(
+        reader,
+        "unsubscribe",
+        lambda email: calls.append(email) or True,
+    )
+    code, token = create_login_code("reader@example.com", "test-secret", ttl_minutes=10)
+    with _client(monkeypatch) as client:
+        client.post(
+            "/login/code",
+            data={"token": token, "code": code, "email": "reader@example.com"},
+            follow_redirects=False,
+        )
+
+        response = client.post("/account/unsubscribe", follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/account?notice=unsubscribed"
+    assert calls == ["reader@example.com"]
+
+
 def test_logout_clears_the_cookie(monkeypatch) -> None:
     code, token = create_login_code("reader@example.com", "test-secret", ttl_minutes=10)
     with _client(monkeypatch) as client:
