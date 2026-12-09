@@ -31,13 +31,13 @@ from email.utils import formataddr, make_msgid, parseaddr
 from typing import Any
 from uuid import UUID
 
-import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from newsletter.config import Settings, get_settings
 from newsletter.db import connection
+from newsletter.listmonk_api import LookupUnavailable, find_subscriber
 from newsletter.mailer import _smtp_send, redact
 from newsletter.signup import valid_email
 
@@ -315,7 +315,14 @@ def mark_failed(campaign_uuid: str, subscriber_uuid: str, error: str) -> None:
 
 
 def _verify_recipient(settings: Settings, recipient: Recipient) -> None:
-    """Fail closed unless listmonk says this address is confirmed and enabled."""
+    """Fail closed unless listmonk says this address is confirmed and enabled.
+
+    The lookup uses the documented ``search`` parameter (exact matched in
+    Python), not a raw SQL ``query``, so it works with an API user that only has
+    ``subscribers:get`` and read access to the newsletter list. The direct
+    subscriber endpoint re-reads the record so eligibility is current at the
+    moment of delivery.
+    """
     if not (
         settings.listmonk_api_user
         and settings.listmonk_api_token
@@ -323,42 +330,20 @@ def _verify_recipient(settings: Settings, recipient: Recipient) -> None:
     ):
         raise MessengerUnavailable("Recipient verification is not configured")
 
-    base = settings.listmonk_url.rstrip("/")
-    # Query by UUID so the address never appears in listmonk's request log.
-    # The returned row is still matched against the payload below.
-    query = f"subscribers.uuid = '{recipient.uuid}'"
     try:
-        with httpx.Client(
-            timeout=15,
-            auth=(settings.listmonk_api_user, settings.listmonk_api_token),
-        ) as client:
-            response = client.get(
-                f"{base}/api/subscribers",
-                params={"query": query, "per_page": 1},
-            )
-    except httpx.HTTPError as exc:
+        row = find_subscriber(settings, recipient.email, fresh=True)
+    except LookupUnavailable as exc:
+        log.warning(
+            "listmonk recipient lookup failed: %s",
+            redact(str(exc), recipient.email),
+        )
         raise MessengerUnavailable("Recipient verification failed") from exc
 
-    if response.status_code >= 400:
-        raise MessengerUnavailable("Recipient verification failed")
-    try:
-        results = response.json()["data"]["results"]
-    except (KeyError, TypeError, ValueError) as exc:
-        raise MessengerUnavailable(
-            "Recipient verification returned an unexpected response"
-        ) from exc
-
-    wanted = str(recipient.uuid).lower()
-    row = next(
-        (
-            item
-            for item in results
-            if str(item.get("uuid", "")).lower() == wanted
-        ),
-        None,
-    )
     if not row:
         raise MessengerRejected("recipient is not a subscriber")
+    wanted_uuid = str(recipient.uuid).lower()
+    if str(row.get("uuid", "")).strip().lower() != wanted_uuid:
+        raise MessengerRejected("recipient does not match the subscriber")
     if str(row.get("email", "")).strip().lower() != recipient.email:
         raise MessengerRejected("recipient does not match the subscriber")
     if str(row.get("status", "")) != "enabled":

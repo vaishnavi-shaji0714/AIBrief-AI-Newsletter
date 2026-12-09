@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 import newsletter.signup as signup
 from newsletter.config import Settings
+from newsletter.listmonk_api import LookupUnavailable
 
 SUB_UUID = "e44b4135-1e1d-40c5-8a30-0f9a886c2884"
 LIST_UUID = "2e7e4b51-f31b-418a-a120-e41800cb689f"
@@ -258,3 +261,56 @@ def test_resend_is_suppressed_after_the_daily_cap(monkeypatch) -> None:
     assert result["outcome"] == "already_exists"
     assert calls == []
     assert "confirmation_email_suppressed" in events
+
+
+def test_subscriber_lookup_403_is_reported_and_redacted(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(signup, "get_settings", lambda: settings())
+    monkeypatch.setattr(
+        signup,
+        "find_subscriber",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            LookupUnavailable("listmonk subscriber search failed (403)")
+        ),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(signup.SignupUnavailable):
+            signup.subscriber("reader@example.com")
+
+    assert "403" in caplog.text
+    assert "reader@example.com" not in caplog.text
+
+
+def test_duplicate_signup_uses_lookup_and_resends_confirmation(monkeypatch) -> None:
+    configured = settings()
+    events = install(monkeypatch, configured=configured, data={}, status=409)
+    monkeypatch.setattr(
+        signup,
+        "find_subscriber",
+        lambda *args, **kwargs: {
+            "uuid": SUB_UUID,
+            "status": "enabled",
+            "lists": [
+                {
+                    "id": 1,
+                    "uuid": LIST_UUID,
+                    "subscription_status": "unconfirmed",
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(signup, "_confirmation_count", lambda email: 0)
+    calls = []
+    monkeypatch.setattr(
+        signup,
+        "send_optin_confirmation",
+        lambda *args, **kwargs: calls.append(kwargs),
+    )
+
+    result = signup.subscribe("reader@example.com")
+
+    assert result["outcome"] == "already_exists"
+    assert calls and calls[0]["to_email"] == "reader@example.com"
+    assert calls[0]["subscriber_uuid"] == SUB_UUID
+    assert calls[0]["list_uuid"] == LIST_UUID
+    assert "confirmation_email_sent" in events

@@ -305,9 +305,12 @@ the actual SMTP send through the existing Gmail/Workspace credentials.
    campaigns are updated in place the first time they are sent; a campaign that
    has already started with a different messenger is never rewritten.
 
-4. The listmonk API user needs `subscribers:get` (recipient verification) plus
-   the campaign permissions already used by the app. The messenger endpoint
-   fails closed if it cannot verify a recipient.
+4. The listmonk API user needs `subscribers:get` and read access to the
+   `LISTMONK_LIST_ID` list, plus the campaign permissions already used by the
+   app. It does **not** need `subscribers:sql_query`; subscriber lookups use
+   listmonk's documented `search` parameter and match the address exactly in
+   the app. The messenger endpoint fails closed if it cannot verify a
+   recipient.
 
 What the endpoint enforces:
 
@@ -454,7 +457,7 @@ route rendering, the MCP bearer gate, the reader sign-in flow, the custom
 messenger (auth, payload validation, sender pinning, recipient eligibility,
 duplicate requests, SMTP failures, partial failures), campaign messenger
 selection, delivery-status reconciliation, and the app-sent double opt-in
-confirmation. The current suite has 92 tests.
+confirmation. The current suite has 109 tests.
 
 ## Security notes
 
@@ -485,6 +488,10 @@ confirmation. The current suite has 92 tests.
 - **App exits on start**: check `DATABASE_URL` construction and that `db` is healthy.
 - **`/review` returns 503**: `REVIEW_PASSWORD` is empty.
 - **Sign-up returns 503**: `LISTMONK_LIST_ID` or `LISTMONK_API_TOKEN` is missing.
+- **Listmonk returns 403 for subscriber lookups**: the API user is using the
+  raw SQL `query` parameter or lacks list read access. The app now uses the
+  documented `search` parameter, so grant `subscribers:get` and list `get` on
+  `LISTMONK_LIST_ID`; do not grant `subscribers:sql_query`.
 - **Sign-in returns 503**: `SESSION_SECRET` or `SMTP_HOST` is missing.
 - **MCP returns 401**: send `Authorization: Bearer <MCP_TOKEN>` or clear
   `MCP_TOKEN` for local-only testing.

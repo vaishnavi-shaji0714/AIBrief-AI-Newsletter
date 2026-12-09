@@ -4,11 +4,13 @@ import base64
 import logging
 import smtplib
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import newsletter.messenger as messenger
 from newsletter.config import Settings
+from newsletter.listmonk_api import LookupUnavailable
 
 CAMP_UUID = "2e7e4b51-f31b-418a-a120-e41800cb689f"
 SUB_UUID = "e44b4135-1e1d-40c5-8a30-0f9a886c2884"
@@ -374,3 +376,111 @@ def test_auth_header_is_never_logged(monkeypatch, caplog) -> None:
 
     assert "messenger-secret" not in caplog.text
     assert base64.b64encode(header.encode()).decode() not in caplog.text
+
+
+def verified_row(**overrides) -> dict:
+    data = {
+        "id": 7,
+        "uuid": SUB_UUID,
+        "email": "reader@example.com",
+        "status": "enabled",
+        "lists": [{"id": 1, "subscription_status": "confirmed"}],
+    }
+    data.update(overrides)
+    return data
+
+
+def recipient() -> messenger.Recipient:
+    return messenger.Recipient(**payload()["recipients"][0])
+
+
+def test_recipient_verification_uses_exact_search_lookup(monkeypatch) -> None:
+    calls = []
+
+    def fake_lookup(settings_obj, email, *, fresh=False):
+        calls.append((email, fresh))
+        return verified_row()
+
+    monkeypatch.setattr(messenger, "find_subscriber", fake_lookup)
+
+    messenger._verify_recipient(settings(), recipient())
+
+    assert calls == [("reader@example.com", True)]
+
+
+def test_recipient_verification_rejects_a_different_uuid(monkeypatch) -> None:
+    monkeypatch.setattr(
+        messenger,
+        "find_subscriber",
+        lambda *args, **kwargs: verified_row(uuid=SECOND_UUID),
+    )
+
+    with pytest.raises(messenger.MessengerRejected):
+        messenger._verify_recipient(settings(), recipient())
+
+
+def test_recipient_verification_rejects_a_different_email(monkeypatch) -> None:
+    monkeypatch.setattr(
+        messenger,
+        "find_subscriber",
+        lambda *args, **kwargs: verified_row(email="other@example.com"),
+    )
+
+    with pytest.raises(messenger.MessengerRejected):
+        messenger._verify_recipient(settings(), recipient())
+
+
+def test_recipient_verification_rejects_unconfirmed_membership(monkeypatch) -> None:
+    monkeypatch.setattr(
+        messenger,
+        "find_subscriber",
+        lambda *args, **kwargs: verified_row(
+            lists=[{"id": 1, "subscription_status": "unconfirmed"}]
+        ),
+    )
+
+    with pytest.raises(messenger.MessengerRejected):
+        messenger._verify_recipient(settings(), recipient())
+
+
+def test_recipient_verification_403_is_unavailable_and_redacted(
+    monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr(
+        messenger,
+        "find_subscriber",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            LookupUnavailable("listmonk subscriber search failed (403)")
+        ),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(messenger.MessengerUnavailable):
+            messenger._verify_recipient(settings(), recipient())
+
+    assert "403" in caplog.text
+    assert "reader@example.com" not in caplog.text
+
+
+def test_lookup_403_returns_503_and_does_not_call_smtp(monkeypatch) -> None:
+    sent, failed = [], []
+    monkeypatch.setattr(messenger, "claim_send", lambda *args: messenger.Claim(True))
+    monkeypatch.setattr(messenger, "mark_sent", lambda *args: None)
+    monkeypatch.setattr(messenger, "mark_failed", lambda *args: failed.append(args))
+    monkeypatch.setattr(
+        messenger,
+        "find_subscriber",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            LookupUnavailable("listmonk subscriber search failed (403)")
+        ),
+    )
+    monkeypatch.setattr(
+        messenger, "_smtp_send", lambda *args, **kwargs: sent.append(args)
+    )
+    http = client(monkeypatch)
+
+    response = http.post("/api/messenger", json=payload(), headers=auth())
+
+    assert response.status_code == 503
+    assert sent == []
+    assert failed

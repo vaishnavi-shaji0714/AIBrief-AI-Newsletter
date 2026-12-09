@@ -15,6 +15,7 @@ import httpx
 
 from newsletter.config import Settings, get_settings
 from newsletter.db import connection
+from newsletter.listmonk_api import LookupUnavailable, find_subscriber
 from newsletter.mailer import redact, send_optin_confirmation
 
 log = logging.getLogger(__name__)
@@ -244,7 +245,13 @@ def subscribe(
 
 
 def subscriber(email: str) -> dict[str, Any] | None:
-    """Return the listmonk subscriber for an address, or None if absent."""
+    """Return the listmonk subscriber for an address, or None if absent.
+
+    Uses listmonk's documented ``search`` parameter instead of a raw SQL
+    ``query``, so the API user only needs ``subscribers:get`` and read access
+    to the newsletter list. Search is not exact, so the shared lookup helper
+    compares the returned address before accepting a row.
+    """
     settings = get_settings()
     if not _configured(settings):
         raise SignupUnavailable("Subscriber tools are not configured.")
@@ -252,24 +259,13 @@ def subscriber(email: str) -> dict[str, Any] | None:
     if not valid_email(email):
         return None
 
-    url = f"{_base(settings)}/api/subscribers"
-    params = {"query": f"subscribers.email = '{email}'", "per_page": 1}
     try:
-        with httpx.Client(timeout=20, auth=_auth(settings)) as client:
-            response = client.get(url, params=params)
-    except httpx.HTTPError as exc:
+        return find_subscriber(settings, email)
+    except LookupUnavailable as exc:
+        log.warning(
+            "listmonk subscriber lookup failed: %s", redact(str(exc), email)
+        )
         raise SignupUnavailable("Subscriber lookup failed.") from exc
-    if response.status_code >= 400:
-        log.warning("listmonk lookup failed: %s", response.status_code)
-        raise SignupUnavailable("Subscriber lookup failed.")
-    try:
-        results = response.json()["data"]["results"]
-    except (KeyError, TypeError, ValueError):
-        raise SignupUnavailable("Subscriber lookup returned an unexpected response.")
-    for row in results:
-        if str(row.get("email", "")).lower() == email:
-            return row
-    return None
 
 
 def unsubscribe(email: str) -> bool:

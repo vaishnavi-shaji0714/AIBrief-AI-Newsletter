@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 
 import newsletter.reader as reader
 import newsletter.review as review
+import newsletter.signup as signup
 from newsletter.auth import SESSION_COOKIE, create_login_code
 from newsletter.config import get_settings
 
@@ -93,3 +94,22 @@ def test_login_post_sends_a_code_to_a_subscriber(monkeypatch) -> None:
         assert sent and sent[0][0] == "reader@example.com"
         assert len(sent[0][1]) == 6 and sent[0][1].isdigit()
         assert 'name="token"' in response.text
+
+
+def test_login_post_reports_lookup_failure_without_leaking_address(
+    monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr(get_settings(), "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(
+        reader,
+        "subscriber",
+        lambda email: (_ for _ in ()).throw(
+            signup.SignupUnavailable("Subscriber lookup failed.")
+        ),
+    )
+    with _client(monkeypatch) as client:
+        response = client.post("/login", data={"email": "reader@example.com"})
+
+    assert response.status_code == 503
+    assert "Sign-in is temporarily unavailable" in response.text
+    assert "reader@example.com" not in caplog.text
