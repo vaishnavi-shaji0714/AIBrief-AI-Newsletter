@@ -17,6 +17,26 @@ from newsletter.db import connection
 router = APIRouter()
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
+# Temporary Vercel deployment diagnostics
+from pathlib import Path
+
+_debug_root = Path(__file__).resolve().parent
+_debug_templates = _debug_root / "templates"
+
+print("DEBUG: Module path:", _debug_root)
+print("DEBUG: Templates exist:", _debug_templates.exists())
+print("DEBUG: Static exists:", (_debug_root / "static").exists())
+
+print("DEBUG: Home template exists:",
+      (_debug_templates / "public" / "home.html").is_file())
+
+print("DEBUG: Module contents:",
+      [p.name for p in _debug_root.iterdir()])
+
+print("DEBUG: HTML files:",
+      [str(p) for p in Path("/var/task").rglob("home.html")])
+
+
 PAGE_SIZE = 12
 MONTHS = (
     "January",
