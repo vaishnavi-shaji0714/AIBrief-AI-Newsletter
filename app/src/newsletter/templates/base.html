@@ -38,6 +38,8 @@
     .pill.approved { background: #e4efff; color: #0b4aa2; }
     .pill.sending { background: #fff1d6; color: #7a4a00; }
     .pill.sent { background: #e9f5ee; color: var(--ok); }
+    .pill.partial { background: #fff3e6; color: var(--warn); }
+    .pill.failed { background: #fdecea; color: var(--bad); }
     .pill.discarded { background: #f0f0f0; color: #777; }
     .meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 18px; color: var(--muted); font-size: 13px; margin-top: 14px; }
     .meta strong { display: block; color: var(--ink); font-size: 13px; }
@@ -127,6 +129,8 @@
         <a href="/review?status=approved"{% if status_filter == 'approved' %} aria-current="page"{% endif %}>Approved</a>
         <a href="/review?status=sending"{% if status_filter == 'sending' %} aria-current="page"{% endif %}>Sending</a>
         <a href="/review?status=sent"{% if status_filter == 'sent' %} aria-current="page"{% endif %}>Sent</a>
+        <a href="/review?status=partial"{% if status_filter == 'partial' %} aria-current="page"{% endif %}>Partial</a>
+        <a href="/review?status=failed"{% if status_filter == 'failed' %} aria-current="page"{% endif %}>Failed</a>
         <a href="/review?status=all"{% if status_filter == 'all' %} aria-current="page"{% endif %}>All</a>
         <a href="/" target="_blank" rel="noopener">Open site</a>
       </nav>

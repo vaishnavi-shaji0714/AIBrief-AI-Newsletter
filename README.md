@@ -272,10 +272,13 @@ Render's free web services block outbound SMTP ports. Keep listmonk on Render
 for lists, templates, archives, and campaign state, but let the Vercel app do
 the actual SMTP send through the existing Gmail/Workspace credentials.
 
-1. Apply the database migration once to Neon (and to the local Docker volume):
+1. Apply the database migrations once to Neon (and to the local Docker volume):
 
    ```powershell
    psql "$env:DATABASE_URL" -f db/migrations/001_messenger_and_delivery_status.sql
+   # Run 002 on its own: ALTER TYPE ... ADD VALUE cannot add and use a value
+   # in the same transaction.
+   psql "$env:DATABASE_URL" -f db/migrations/002_delivery_outcomes.sql
    ```
 
    The migration also grants the least-privilege `newsletter_app` role access
@@ -299,6 +302,8 @@ the actual SMTP send through the existing Gmail/Workspace credentials.
    MESSENGER_USERNAME=<long random name>
    MESSENGER_PASSWORD=<long random password>
    MESSENGER_DAILY_LIMIT=400
+   PRACTICE_MODE=true
+   ENABLE_SCHEDULER=false
    ```
 
    Keep `LISTMONK_MESSENGER=email` only for local development. Existing draft
@@ -316,9 +321,12 @@ What the endpoint enforces:
 
 - HTTP Basic auth with constant-time comparisons. Missing credentials return
   `503`; wrong credentials return `401`. There is no anonymous relay.
-- `subject`, `body`, `content_type` (`html` or `plain`), `campaign`, and
-  `recipients` are validated. Attachments and unknown content types are
-  rejected.
+- `subject`, `body`, `content_type`, `campaign`, and `recipients` are
+  validated. listmonk v6.2.0 sends the stored content type unchanged; every type
+  except `plain` is delivered as HTML, because listmonk renders `richtext`,
+  `markdown`, and `visual` before the postback. Unsupported types and real
+  attachments are rejected. The nullable shapes listmonk emits (`attachments:
+  null`, untagged `tags`, empty `attribs`) are accepted.
 - The sender is always `FROM_NAME` / `FROM_EMAIL`. A payload that tries to
   override the sender is rejected.
 - Each recipient must be `enabled` and confirmed on `LISTMONK_LIST_ID`,
@@ -338,11 +346,21 @@ What the endpoint enforces:
 - Passwords, Authorization headers, and full subscriber addresses are never
   logged. Error text is redacted before it is logged or stored.
 
-Starting a campaign is not the same as delivering it. The review page now shows
-`sending` between `approved` and `sent`. It is promoted to `sent` only when
-listmonk reports the campaign `finished`; the `/review` page and
-`python -m newsletter.cli sync` reconcile the status. A cancelled campaign
-stays visible with an error and is never automatically restarted.
+Starting a campaign is not the same as delivering it. The review page shows
+`sending` between `approved` and `sent`. listmonk reports a campaign `finished`
+after draining its queue even when every messenger request failed, so `finished`
+alone is never treated as proof of delivery. The `/review` refresh button and
+`python -m newsletter.cli sync` reconcile each finished campaign against the
+`messenger_sends` ledger and listmonk's expected recipient count:
+
+- all expected recipients delivered → `sent`
+- some delivered → `partial`, with counts in the send error
+- none delivered → `failed`, with counts in the send error
+- a pending/stale claim, a missing campaign UUID, or a missing expected count →
+  remains `sending` with an explicit error so a false success is impossible
+
+A cancelled campaign stays visible with an error and is never automatically
+restarted.
 
 Exactly-once delivery is not possible with SMTP. If Gmail accepts a message and
 the app then crashes before writing the dedupe row, a later retry can duplicate

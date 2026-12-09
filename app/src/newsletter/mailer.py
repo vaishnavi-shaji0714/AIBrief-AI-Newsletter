@@ -443,8 +443,14 @@ def create_or_get_campaign(
         return int(response.json()["data"]["id"])
 
 
-def campaign_status(settings: Settings, campaign_id: int) -> str | None:
-    """Return a listmonk campaign's status, or None if it no longer exists."""
+def campaign_summary(settings: Settings, campaign_id: int) -> dict | None:
+    """Return a campaign's status, UUID, and recipient counts.
+
+    listmonk reports a campaign ``finished`` once it has drained its queue,
+    whether or not the messenger accepted each message. Callers must reconcile
+    this with ``messenger_sends`` instead of trusting ``status`` alone.
+    Returns None when the campaign no longer exists.
+    """
     base = settings.listmonk_url.rstrip("/")
     auth = _listmonk_auth(settings)
     with httpx.Client(timeout=8, auth=auth) as client:
@@ -456,7 +462,28 @@ def campaign_status(settings: Settings, campaign_id: int) -> str | None:
             f"listmonk campaign lookup failed ({response.status_code}): "
             f"{response.text[:400]}"
         )
-    return str(response.json().get("data", {}).get("status") or "") or None
+    data = response.json().get("data", {}) or {}
+
+    def as_int(value: object) -> int | None:
+        if value is None or value == "":
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    return {
+        "status": str(data.get("status") or "") or None,
+        "uuid": str(data.get("uuid") or "").strip() or None,
+        "to_send": as_int(data.get("to_send")),
+        "sent": as_int(data.get("sent")),
+    }
+
+
+def campaign_status(settings: Settings, campaign_id: int) -> str | None:
+    """Return a listmonk campaign's status, or None if it no longer exists."""
+    summary = campaign_summary(settings, campaign_id)
+    return summary["status"] if summary else None
 
 
 def start_campaign(settings: Settings, campaign_id: int) -> int:

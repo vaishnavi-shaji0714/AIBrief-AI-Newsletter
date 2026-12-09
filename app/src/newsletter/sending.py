@@ -8,7 +8,7 @@ from newsletter.checks.style_check import check_style, format_violations
 from newsletter.config import Settings, get_settings
 from newsletter.db import connection
 from newsletter.mailer import (
-    campaign_status,
+    campaign_summary,
     create_or_get_campaign,
     send_smtp,
     start_campaign,
@@ -173,20 +173,106 @@ def _send_issue_row(settings: Settings, conn, row: dict) -> None:
         )
 
 
+def _ledger_counts(campaign_uuid: str) -> tuple[int, int, int]:
+    """Return (sent, failed, pending) messenger rows for one campaign.
+
+    These rows are written by the app's own messenger, so they are the source
+    of truth for delivery. listmonk's ``finished`` status only means its queue
+    was drained, not that the messenger accepted every message.
+    """
+    with connection("app") as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    count(*) FILTER (WHERE status = 'sent')    AS sent,
+                    count(*) FILTER (WHERE status = 'failed')  AS failed,
+                    count(*) FILTER (WHERE status = 'sending') AS pending
+                FROM messenger_sends
+                WHERE campaign_uuid = %s
+                """,
+                (campaign_uuid,),
+            )
+            row = cur.fetchone() or {}
+    return (
+        int(row.get("sent") or 0),
+        int(row.get("failed") or 0),
+        int(row.get("pending") or 0),
+    )
+
+
+def _delivery_outcome(
+    summary: dict, sent: int, failed: int, pending: int
+) -> tuple[str, str | None]:
+    """Map listmonk's expected count and our ledger to a truthful outcome.
+
+    Returns ``(status, error)`` where status is ``sent``, ``partial``,
+    ``failed``, or ``sending`` (unknown / not yet safe to resolve).
+    """
+    if pending > 0:
+        return (
+            "sending",
+            f"listmonk reports the campaign finished, but {pending} messenger "
+            "send(s) have no recorded result. Check the messenger logs before "
+            "treating this issue as delivered.",
+        )
+
+    expected = summary.get("to_send")
+    if expected is None:
+        recorded = sent + failed
+        if recorded == 0:
+            return (
+                "sending",
+                "listmonk reports the campaign finished but did not return an "
+                "expected recipient count, so delivery cannot be verified.",
+            )
+        # Best effort when listmonk omits the count: trust the ledger size.
+        expected = recorded
+
+    if expected == 0:
+        if sent + failed == 0:
+            return (
+                "failed",
+                "Delivery failed: listmonk reported zero expected recipients.",
+            )
+        expected = sent + failed
+
+    if sent >= expected:
+        return "sent", None
+
+    missing = max(expected - sent - failed, 0)
+    if sent == 0:
+        detail = f"0 of {expected} recipients delivered by the messenger"
+        if failed:
+            detail += f"; {failed} failed"
+        if missing:
+            detail += f"; {missing} never reached the messenger"
+        return "failed", f"Delivery failed: {detail}."
+
+    detail = f"{sent} of {expected} recipients delivered"
+    if failed:
+        detail += f"; {failed} failed"
+    if missing:
+        detail += f"; {missing} never reached the messenger"
+    return "partial", f"Partial delivery: {detail}."
+
+
 def refresh_delivery_status(
     *, issue_id: str | None = None, limit: int = 20
 ) -> list[str]:
     """Reconcile started listmonk campaigns with our own issue status.
 
-    This is read-only against SMTP: it only reads listmonk's campaign status
-    and updates our own row. It also repairs the crash window where listmonk
-    started a campaign but the app died before writing ``sending``: an
-    ``approved`` issue whose campaign is running becomes ``sending``, and one
-    whose campaign is finished becomes ``sent``.
+    listmonk marks a campaign ``finished`` after draining its queue even when
+    every messenger request failed, so ``finished`` alone is never treated as
+    proof of delivery. Each finished campaign is reconciled against the
+    ``messenger_sends`` ledger and listmonk's expected recipient count, and
+    resolves to ``sent``, ``partial``, or ``failed``. An inconclusive result
+    stays ``sending`` with an explicit error instead of a false success.
 
-    A cancelled campaign keeps its ``sending`` status and records an error, so
-    the owner sees the problem and no automatic retry can create a second
-    campaign.
+    It also repairs the crash window where listmonk started a campaign but the
+    app died before writing ``sending``. A cancelled campaign keeps its
+    ``sending`` status and records an error, so the owner sees the problem and
+    no automatic retry can create a second campaign.
     """
     settings = get_settings()
     with connection("app") as conn:
@@ -218,7 +304,9 @@ def refresh_delivery_status(
     completed: list[str] = []
     for row in rows:
         try:
-            status = campaign_status(settings, int(row["listmonk_campaign_id"]))
+            summary = campaign_summary(
+                settings, int(row["listmonk_campaign_id"])
+            )
         except Exception:
             # A failure here almost always means listmonk is unreachable or the
             # API credentials are wrong, so stop instead of waiting on the same
@@ -226,19 +314,13 @@ def refresh_delivery_status(
             log.warning("Could not read listmonk status for issue %s", row["id"])
             break
 
-        if status == "finished":
-            with connection("app") as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        UPDATE issues
-                        SET status = 'sent', sent_at = now(), send_error = NULL
-                        WHERE id = %s AND status IN ('approved', 'sending')
-                        """,
-                        (row["id"],),
-                    )
-            completed.append(str(row["id"]))
-        elif status == "running" and row["status"] == "approved":
+        if summary is None:
+            # The campaign was deleted in listmonk; there is nothing safe to
+            # reconcile against, so leave the issue as it is.
+            continue
+
+        status = summary["status"]
+        if status == "running" and row["status"] == "approved":
             # The campaign started but the app crashed before recording it.
             with connection("app") as conn:
                 with conn.cursor() as cur:
@@ -250,7 +332,9 @@ def refresh_delivery_status(
                         """,
                         (row["id"],),
                     )
-        elif status in {"cancelled", "cancelling"} and row["status"] == "sending":
+            continue
+
+        if status in {"cancelled", "cancelling"} and row["status"] == "sending":
             with connection("app") as conn:
                 with conn.cursor() as cur:
                     cur.execute(
@@ -265,6 +349,71 @@ def refresh_delivery_status(
                             row["id"],
                         ),
                     )
+            continue
+
+        if status != "finished":
+            continue
+
+        campaign_uuid = summary.get("uuid")
+        if not campaign_uuid:
+            with connection("app") as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE issues
+                        SET status = 'sending', sent_at = NULL, send_error = %s
+                        WHERE id = %s AND status IN ('approved', 'sending')
+                        """,
+                        (
+                            "listmonk reports the campaign finished but did not "
+                            "return a campaign UUID, so delivery cannot be "
+                            "verified.",
+                            row["id"],
+                        ),
+                    )
+            continue
+
+        try:
+            sent, failed, pending = _ledger_counts(campaign_uuid)
+        except Exception:
+            log.warning(
+                "Could not read messenger delivery records for issue %s",
+                row["id"],
+            )
+            continue
+
+        outcome, message = _delivery_outcome(summary, sent, failed, pending)
+
+        with connection("app") as conn:
+            with conn.cursor() as cur:
+                if outcome == "sent":
+                    cur.execute(
+                        """
+                        UPDATE issues
+                        SET status = 'sent', sent_at = now(), send_error = NULL
+                        WHERE id = %s AND status IN ('approved', 'sending')
+                        """,
+                        (row["id"],),
+                    )
+                elif outcome == "sending":
+                    cur.execute(
+                        """
+                        UPDATE issues
+                        SET status = 'sending', sent_at = NULL, send_error = %s
+                        WHERE id = %s AND status IN ('approved', 'sending')
+                        """,
+                        (message, row["id"]),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE issues
+                        SET status = %s, sent_at = NULL, send_error = %s
+                        WHERE id = %s AND status IN ('approved', 'sending')
+                        """,
+                        (outcome, message, row["id"]),
+                    )
+        completed.append(str(row["id"]))
     return completed
 
 

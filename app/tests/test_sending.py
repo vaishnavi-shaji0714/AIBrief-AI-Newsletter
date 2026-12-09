@@ -5,6 +5,9 @@ from datetime import date, datetime, timezone
 import newsletter.sending as sending
 from newsletter.config import Settings
 
+ISSUE_ID = "00000000-0000-4000-8000-000000000001"
+CAMP_UUID = "6e09a0a7-7f5c-4aea-995c-341af8b5f545"
+
 
 class FakeCursor:
     def __init__(self, conn):
@@ -22,7 +25,9 @@ class FakeCursor:
         self.conn.statements.append(normalised)
         self.conn.params.append(params)
         if normalised.startswith("SELECT id, status, listmonk_campaign_id"):
-            self._rows = list(self.conn.select_rows)
+            self._rows = list(self.conn.issue_rows)
+        elif "FROM messenger_sends" in normalised:
+            self._rows = [dict(self.conn.ledger_row)]
         else:
             self._rows = []
 
@@ -39,8 +44,9 @@ class FakeCursor:
 
 
 class FakeConn:
-    def __init__(self, select_rows=None):
-        self.select_rows = select_rows or []
+    def __init__(self, issue_rows=None, ledger_row=None):
+        self.issue_rows = issue_rows or []
+        self.ledger_row = ledger_row or {"sent": 0, "failed": 0, "pending": 0}
         self.statements = []
         self.params = []
 
@@ -80,7 +86,7 @@ def issue_row() -> dict:
         "source_title": "Small model release",
     }
     return {
-        "id": "00000000-0000-4000-8000-000000000001",
+        "id": ISSUE_ID,
         "channel": "live",
         "issue_date": date(2026, 12, 9),
         "subject": "A smaller model ships at a lower price",
@@ -91,6 +97,38 @@ def issue_row() -> dict:
         "model": "provider/model",
         "listmonk_campaign_id": None,
     }
+
+
+def refresh_row(status: str = "sending") -> dict:
+    return {"id": ISSUE_ID, "status": status, "listmonk_campaign_id": 42}
+
+
+def summary(
+    *, status="finished", uuid=CAMP_UUID, to_send=2, sent=None
+) -> dict:
+    return {
+        "status": status,
+        "uuid": uuid,
+        "to_send": to_send,
+        "sent": sent,
+    }
+
+
+def install(monkeypatch, *, row, ledger, campaign):
+    conn = FakeConn(issue_rows=[row], ledger_row=ledger)
+    monkeypatch.setattr(sending, "connection", lambda *a, **k: conn)
+    monkeypatch.setattr(sending, "get_settings", settings)
+    monkeypatch.setattr(
+        sending, "campaign_summary", lambda *a, **k: campaign
+    )
+    return conn
+
+
+def last_update(conn: FakeConn):
+    for sql, params in reversed(list(zip(conn.statements, conn.params))):
+        if sql.startswith("UPDATE issues"):
+            return sql, params
+    return None, None
 
 
 def test_live_send_marks_sending_not_sent(monkeypatch) -> None:
@@ -129,42 +167,141 @@ def test_practice_send_only_emails_the_owner(monkeypatch) -> None:
     assert any("INSERT INTO send_log" in sql for sql in conn.statements)
 
 
-def test_refresh_marks_finished_campaign_sent(monkeypatch) -> None:
-    conn = FakeConn(
-        select_rows=[
-            {
-                "id": "00000000-0000-4000-8000-000000000001",
-                "status": "sending",
-                "listmonk_campaign_id": 42,
-            }
-        ]
+def test_finished_campaign_with_all_recipients_delivered_is_sent(
+    monkeypatch,
+) -> None:
+    conn = install(
+        monkeypatch,
+        row=refresh_row(),
+        ledger={"sent": 2, "failed": 0, "pending": 0},
+        campaign=summary(),
     )
-    monkeypatch.setattr(sending, "connection", lambda *a, **k: conn)
-    monkeypatch.setattr(sending, "get_settings", settings)
-    monkeypatch.setattr(sending, "campaign_status", lambda *a, **k: "finished")
 
     completed = sending.refresh_delivery_status()
 
-    assert completed == ["00000000-0000-4000-8000-000000000001"]
-    assert any(
-        "SET status = 'sent'" in sql and "sent_at = now()" in sql
-        for sql in conn.statements
+    assert completed == [ISSUE_ID]
+    sql, _ = last_update(conn)
+    assert "SET status = 'sent'" in sql and "sent_at = now()" in sql
+
+
+def test_finished_campaign_with_zero_deliveries_is_failed_not_sent(
+    monkeypatch,
+) -> None:
+    # Production regression: listmonk says finished after two 422s, so there
+    # are no messenger_sends rows at all.
+    conn = install(
+        monkeypatch,
+        row=refresh_row(),
+        ledger={"sent": 0, "failed": 0, "pending": 0},
+        campaign=summary(),
     )
+
+    completed = sending.refresh_delivery_status()
+
+    assert completed == [ISSUE_ID]
+    sql, params = last_update(conn)
+    assert "SET status = 'sent'" not in sql
+    assert params[0] == "failed"
+    assert "0 of 2 recipients" in params[1]
+
+
+def test_finished_campaign_with_partial_delivery_is_partial(
+    monkeypatch,
+) -> None:
+    conn = install(
+        monkeypatch,
+        row=refresh_row(),
+        ledger={"sent": 1, "failed": 1, "pending": 0},
+        campaign=summary(),
+    )
+
+    completed = sending.refresh_delivery_status()
+
+    assert completed == [ISSUE_ID]
+    sql, params = last_update(conn)
+    assert params[0] == "partial"
+    assert "1 of 2 recipients" in params[1]
+
+
+def test_finished_campaign_with_a_pending_send_stays_unknown(
+    monkeypatch,
+) -> None:
+    conn = install(
+        monkeypatch,
+        row=refresh_row(),
+        ledger={"sent": 1, "failed": 0, "pending": 1},
+        campaign=summary(),
+    )
+
+    completed = sending.refresh_delivery_status()
+
+    assert completed == [ISSUE_ID]
+    sql, params = last_update(conn)
+    assert "SET status = 'sent'" not in sql
+    assert "status = 'sending'" in sql
+    assert "no recorded result" in params[0]
+
+
+def test_finished_campaign_without_expected_count_stays_unknown(
+    monkeypatch,
+) -> None:
+    conn = install(
+        monkeypatch,
+        row=refresh_row(),
+        ledger={"sent": 0, "failed": 0, "pending": 0},
+        campaign=summary(to_send=None),
+    )
+
+    completed = sending.refresh_delivery_status()
+
+    assert completed == [ISSUE_ID]
+    sql, params = last_update(conn)
+    assert "SET status = 'sent'" not in sql
+    assert "did not return an expected recipient count" in params[0]
+
+
+def test_finished_campaign_with_zero_expected_recipients_is_failed(
+    monkeypatch,
+) -> None:
+    conn = install(
+        monkeypatch,
+        row=refresh_row(),
+        ledger={"sent": 0, "failed": 0, "pending": 0},
+        campaign=summary(to_send=0),
+    )
+
+    completed = sending.refresh_delivery_status()
+
+    assert completed == [ISSUE_ID]
+    sql, params = last_update(conn)
+    assert "SET status = 'sent'" not in sql
+    assert params[0] == "failed"
+    assert "zero expected recipients" in params[1]
+
+
+def test_finished_campaign_without_uuid_stays_unknown(monkeypatch) -> None:
+    conn = install(
+        monkeypatch,
+        row=refresh_row(),
+        ledger={"sent": 2, "failed": 0, "pending": 0},
+        campaign=summary(uuid=None),
+    )
+
+    completed = sending.refresh_delivery_status()
+
+    assert completed == []
+    sql, params = last_update(conn)
+    assert "SET status = 'sent'" not in sql
+    assert "did not return a campaign UUID" in params[0]
 
 
 def test_refresh_repairs_crash_window_where_campaign_started(monkeypatch) -> None:
-    conn = FakeConn(
-        select_rows=[
-            {
-                "id": "00000000-0000-4000-8000-000000000001",
-                "status": "approved",
-                "listmonk_campaign_id": 42,
-            }
-        ]
+    conn = install(
+        monkeypatch,
+        row=refresh_row("approved"),
+        ledger={"sent": 0, "failed": 0, "pending": 0},
+        campaign=summary(status="running"),
     )
-    monkeypatch.setattr(sending, "connection", lambda *a, **k: conn)
-    monkeypatch.setattr(sending, "get_settings", settings)
-    monkeypatch.setattr(sending, "campaign_status", lambda *a, **k: "running")
 
     completed = sending.refresh_delivery_status()
 
@@ -173,18 +310,12 @@ def test_refresh_repairs_crash_window_where_campaign_started(monkeypatch) -> Non
 
 
 def test_refresh_keeps_cancelled_campaign_visible(monkeypatch) -> None:
-    conn = FakeConn(
-        select_rows=[
-            {
-                "id": "00000000-0000-4000-8000-000000000001",
-                "status": "sending",
-                "listmonk_campaign_id": 42,
-            }
-        ]
+    conn = install(
+        monkeypatch,
+        row=refresh_row(),
+        ledger={"sent": 0, "failed": 0, "pending": 0},
+        campaign=summary(status="cancelled"),
     )
-    monkeypatch.setattr(sending, "connection", lambda *a, **k: conn)
-    monkeypatch.setattr(sending, "get_settings", settings)
-    monkeypatch.setattr(sending, "campaign_status", lambda *a, **k: "cancelled")
 
     completed = sending.refresh_delivery_status()
 

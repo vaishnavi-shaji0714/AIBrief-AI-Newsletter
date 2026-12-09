@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid, parseaddr
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -52,7 +52,15 @@ MAX_ATTEMPTS = 5
 # claiming but before recording a result). It can then be retried once.
 STALE_CLAIM_MINUTES = 15
 
-_UNRENDERED_UNSUBSCRIBE = re.compile(r"\{\{\s*UnsubscribeURL\s*\}\}", re.IGNORECASE)
+_UNRENDERED_UNSUBSCRIBE = re.compile(
+    r"\{\{\s*\$?UnsubscribeURL(?:\s+\.)?\s*\}\}", re.IGNORECASE
+)
+
+# listmonk v6.2.0 sends the campaign's stored content type unchanged. The
+# built-in email messenger treats every type except "plain" as HTML, and
+# listmonk has already rendered markdown/richtext/visual to HTML before the
+# postback, so the app accepts all of them and only "plain" is sent as text.
+LISTMONK_CONTENT_TYPES = {"html", "plain", "richtext", "markdown", "visual"}
 
 
 class MessengerError(RuntimeError):
@@ -93,6 +101,16 @@ class MessengerDeliveryError(MessengerError):
     public_message = "SMTP delivery failed"
 
 
+def _sanitized_validation_fields(exc: ValidationError) -> list[str]:
+    """Field paths and error types only; never values, bodies, or inputs."""
+    fields: list[str] = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error.get("loc", ())) or "_root"
+        kind = str(error.get("type", "unknown"))
+        fields.append(f"{location}:{kind}"[:160])
+    return fields
+
+
 def _require_auth(request: Request, settings: Settings) -> None:
     if not settings.messenger_username or not settings.messenger_password:
         raise MessengerUnavailable("Messenger credentials are not configured")
@@ -126,8 +144,9 @@ class Recipient(BaseModel):
 
     uuid: UUID
     email: str = Field(min_length=3, max_length=254)
-    name: str = Field(default="", max_length=200)
-    attribs: dict[str, Any] = Field(default_factory=dict)
+    name: str = ""
+    # listmonk serializes an empty attribute map as JSON null.
+    attribs: dict[str, Any] | None = None
     status: str = "enabled"
 
     @field_validator("email")
@@ -151,12 +170,15 @@ class Campaign(BaseModel):
 
     uuid: UUID
     name: str = Field(min_length=1, max_length=255)
-    tags: list[str] = Field(default_factory=list, max_length=50)
+    # listmonk serializes an untagged campaign's tags as JSON null.
+    tags: list[str] | None = Field(default=None, max_length=50)
+    headers: list[dict[str, str]] | None = None
     from_email: str = ""
 
 
 class MessengerPayload(BaseModel):
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    # Body whitespace is preserved exactly: listmonk already rendered it.
+    model_config = ConfigDict(extra="ignore")
 
     subject: str = Field(min_length=1, max_length=998)
     body: str = Field(min_length=1)
@@ -164,11 +186,15 @@ class MessengerPayload(BaseModel):
     recipients: list[Recipient] = Field(min_length=1, max_length=MAX_RECIPIENTS)
     campaign: Campaign
     from_email: str = ""
-    attachments: list[Any] = Field(default_factory=list)
+    # listmonk serializes no attachments as JSON null.
+    attachments: list[Any] | None = None
 
     @field_validator("subject")
     @classmethod
     def _single_line_subject(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("subject must not be empty")
         if "\r" in value or "\n" in value:
             raise ValueError("subject must be a single line")
         return value
@@ -184,13 +210,13 @@ class MessengerPayload(BaseModel):
     @classmethod
     def _supported_content(cls, value: str) -> str:
         value = value.strip().lower()
-        if value not in {"html", "plain"}:
-            raise ValueError("content_type must be html or plain")
+        if value not in LISTMONK_CONTENT_TYPES:
+            raise ValueError("content_type is not supported")
         return value
 
     @field_validator("attachments")
     @classmethod
-    def _no_attachments(cls, value: list[Any]) -> list[Any]:
+    def _no_attachments(cls, value: list[Any] | None) -> list[Any] | None:
         if value:
             raise ValueError("attachments are not supported")
         return value
@@ -387,15 +413,18 @@ def _build_message(
     message["Message-ID"] = make_msgid(
         domain=settings.from_email.split("@")[-1] or "aibrief.dev"
     )
-    if payload.content_type == "html":
-        message.set_content(payload.body, subtype="html")
-    else:
+    if payload.content_type == "plain":
         message.set_content(payload.body)
+    else:
+        message.set_content(payload.body, subtype="html")
     return message
 
 
 def _deliver(
-    settings: Settings, payload: MessengerPayload, recipient: Recipient
+    settings: Settings,
+    payload: MessengerPayload,
+    recipient: Recipient,
+    correlation_id: str = "",
 ) -> str:
     claim = claim_send(
         settings,
@@ -423,7 +452,8 @@ def _deliver(
         safe_error = redact(str(exc), recipient.email)
         mark_failed(str(payload.campaign.uuid), str(recipient.uuid), safe_error)
         log.warning(
-            "SMTP delivery failed campaign=%s subscriber=%s error=%s",
+            "SMTP delivery failed correlation_id=%s campaign=%s subscriber=%s error=%s",
+            correlation_id,
             payload.campaign.uuid,
             recipient.uuid,
             safe_error,
@@ -436,7 +466,8 @@ def _deliver(
         str(message["Message-ID"]),
     )
     log.info(
-        "Messenger delivered campaign=%s subscriber=%s content=%s",
+        "Messenger delivered correlation_id=%s campaign=%s subscriber=%s content=%s",
+        correlation_id,
         payload.campaign.uuid,
         recipient.uuid,
         payload.content_type,
@@ -447,6 +478,7 @@ def _deliver(
 @router.post("/api/messenger")
 async def messenger(request: Request) -> JSONResponse:
     settings = get_settings()
+    correlation_id = uuid4().hex[:16]
 
     try:
         _require_auth(request, settings)
@@ -476,18 +508,36 @@ async def messenger(request: Request) -> JSONResponse:
 
     try:
         payload = MessengerPayload.model_validate_json(raw)
-    except ValidationError:
+    except ValidationError as exc:
+        # Log only rejected field paths and error types. Never log the body,
+        # recipient addresses, attributes, headers, or the raw request.
+        log.warning(
+            "Messenger payload rejected correlation_id=%s fields=%s",
+            correlation_id,
+            ",".join(_sanitized_validation_fields(exc))[:1000],
+        )
         return JSONResponse(
-            {"ok": False, "error": "invalid messenger payload"}, status_code=422
+            {
+                "ok": False,
+                "error": "invalid messenger payload",
+                "correlation_id": correlation_id,
+            },
+            status_code=422,
         )
 
     if not _sender_allowed(settings, payload):
         log.warning(
-            "Messenger rejected a sender override for campaign=%s",
+            "Messenger rejected a sender override correlation_id=%s campaign=%s",
+            correlation_id,
             payload.campaign.uuid,
         )
         return JSONResponse(
-            {"ok": False, "error": "sender address is not allowed"}, status_code=422
+            {
+                "ok": False,
+                "error": "sender address is not allowed",
+                "correlation_id": correlation_id,
+            },
+            status_code=422,
         )
 
     # listmonk renders the body per subscriber before calling the messenger, so
@@ -495,13 +545,15 @@ async def messenger(request: Request) -> JSONResponse:
     # reader a broken unsubscribe link; fail closed instead.
     if _UNRENDERED_UNSUBSCRIBE.search(payload.body):
         log.warning(
-            "Messenger rejected an unrendered body for campaign=%s",
+            "Messenger rejected an unrendered body correlation_id=%s campaign=%s",
+            correlation_id,
             payload.campaign.uuid,
         )
         return JSONResponse(
             {
                 "ok": False,
                 "error": "body was not rendered per recipient",
+                "correlation_id": correlation_id,
             },
             status_code=422,
         )
@@ -513,13 +565,14 @@ async def messenger(request: Request) -> JSONResponse:
 
     for recipient in payload.recipients:
         try:
-            outcome = _deliver(settings, payload, recipient)
+            outcome = _deliver(settings, payload, recipient, correlation_id)
         except MessengerError as exc:
             failures += 1
             if first_error is None:
                 first_error = exc
             log.warning(
-                "Messenger skipped campaign=%s subscriber=%s reason=%s",
+                "Messenger skipped correlation_id=%s campaign=%s subscriber=%s reason=%s",
+                correlation_id,
                 payload.campaign.uuid,
                 recipient.uuid,
                 exc.public_message,
@@ -547,10 +600,24 @@ async def messenger(request: Request) -> JSONResponse:
                     if first_error is not None
                     else "delivery failed"
                 ),
+                "correlation_id": correlation_id,
             },
             status_code=status_code,
         )
 
+    log.info(
+        "Messenger batch accepted correlation_id=%s campaign=%s sent=%s duplicates=%s",
+        correlation_id,
+        payload.campaign.uuid,
+        sent,
+        duplicates,
+    )
     return JSONResponse(
-        {"ok": True, "sent": sent, "duplicates": duplicates}, status_code=200
+        {
+            "ok": True,
+            "sent": sent,
+            "duplicates": duplicates,
+            "correlation_id": correlation_id,
+        },
+        status_code=200,
     )

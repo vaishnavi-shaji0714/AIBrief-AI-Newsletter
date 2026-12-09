@@ -168,6 +168,19 @@
             This issue has been sent and is read-only.
             <a href="/archive/{{ issue.issue_date }}">View it on the public site</a>.
           </p>
+        {% elif row.status == 'partial' %}
+          <p class="hint">
+            Partial delivery. Some recipients were delivered, but at least one
+            messenger send failed or never reached the app. The exact counts are
+            in the send error above.
+            <a href="/archive/{{ issue.issue_date }}">View it on the public site</a>.
+          </p>
+        {% elif row.status == 'failed' %}
+          <p class="hint">
+            Delivery failed. listmonk finished the campaign, but the app's
+            messenger recorded no successful deliveries. Check the send error
+            above and the listmonk/messenger logs before resending.
+          </p>
         {% elif row.status == 'discarded' %}
           <p class="hint">This issue was discarded. Generate a new draft instead.</p>
         {% endif %}

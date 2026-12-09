@@ -67,7 +67,7 @@ services:
       TZ: ${TZ:-Asia/Kolkata}
       DATABASE_URL: postgresql://newsletter_app:${APP_DB_PASSWORD}@db:5432/newsletter
       AGENT_DATABASE_URL: postgresql://newsletter_agent:${AGENT_DB_PASSWORD}@db:5432/newsletter
-      ENABLE_SCHEDULER: ${ENABLE_SCHEDULER:-true}
+      ENABLE_SCHEDULER: ${ENABLE_SCHEDULER:-false}
     healthcheck:
       test:
         - CMD

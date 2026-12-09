@@ -185,6 +185,8 @@ def review_index(
         "approved",
         "sending",
         "sent",
+        "failed",
+        "partial",
         "discarded",
     }:
         status_filter = "all"
@@ -448,11 +450,29 @@ def review_refresh(
     require_same_origin(request)
     try:
         completed = refresh_delivery_status(issue_id=issue_id)
-        message = (
-            "Delivery finished; this issue is marked sent."
-            if completed
-            else "listmonk is still delivering. Check again shortly."
-        )
+        with connection("app") as conn:
+            row = load_issue(conn, issue_id)
+        status = str(row["status"]) if row else ""
+        if status == "sent":
+            message = "Delivery finished; this issue is marked sent."
+        elif status == "failed":
+            detail = (
+                str(row["send_error"])
+                if row and row["send_error"]
+                else "no recipients were delivered."
+            )
+            message = f"Delivery failed: {detail}"
+        elif status == "partial":
+            detail = (
+                str(row["send_error"])
+                if row and row["send_error"]
+                else "some recipients failed."
+            )
+            message = f"Delivery partially completed: {detail}"
+        elif completed:
+            message = "Delivery status updated."
+        else:
+            message = "listmonk is still delivering. Check again shortly."
     except Exception as exc:
         log.exception("Delivery status refresh failed")
         message = f"Status refresh failed: {exc}"

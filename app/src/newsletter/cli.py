@@ -69,7 +69,7 @@ def main() -> None:
             print(f"Started {len(sent)} issue(s)")
         elif args.command == "sync":
             completed = refresh_delivery_status()
-            print(f"Marked {len(completed)} issue(s) sent")
+            print(f"Resolved {len(completed)} issue(s); check each status")
     finally:
         close_pools()
 

@@ -44,13 +44,17 @@ def auth(value: str = "listmonk:messenger-secret") -> dict[str, str]:
 
 
 def payload(**overrides) -> dict:
+    # Mirrors the JSON shape listmonk v6.2.0's postback messenger actually
+    # sends: no attachments is null, an untagged campaign is null, and the
+    # campaign carries its headers array.
     data = {
         "subject": "A smaller model ships at a lower price",
+        "from_email": "Vaishnavi Thekkekkara <vaishnavi@aibrief.dev>",
+        "content_type": "html",
         "body": (
             '<p>Hello <a href="https://aibrief.dev/unsubscribe/abc">'
             "unsubscribe</a></p>"
         ),
-        "content_type": "html",
         "recipients": [
             {
                 "uuid": SUB_UUID,
@@ -61,12 +65,13 @@ def payload(**overrides) -> dict:
             }
         ],
         "campaign": {
+            "from_email": "Vaishnavi Thekkekkara <vaishnavi@aibrief.dev>",
             "uuid": CAMP_UUID,
             "name": "AI Brief 2026-12-09",
+            "headers": [{"X-AIBrief-Test": "synthetic"}],
             "tags": ["ai-brief", "2026-12-09"],
-            "from_email": "Vaishnavi Thekkekkara <vaishnavi@aibrief.dev>",
         },
-        "from_email": "Vaishnavi Thekkekkara <vaishnavi@aibrief.dev>",
+        "attachments": None,
     }
     data.update(overrides)
     return data
@@ -186,13 +191,17 @@ def test_sender_override_is_rejected(monkeypatch) -> None:
     assert sent == []
 
 
-def test_unrendered_unsubscribe_link_is_rejected(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "placeholder",
+    ["{{ UnsubscribeURL }}", "{{ $UnsubscribeURL . }}"],
+)
+def test_unrendered_unsubscribe_link_is_rejected(monkeypatch, placeholder) -> None:
     sent, _ = install_delivery(monkeypatch)
     http = client(monkeypatch)
 
     response = http.post(
         "/api/messenger",
-        json=payload(body="<p>Hello {{ UnsubscribeURL }}</p>"),
+        json=payload(body=f"<p>Hello {placeholder}</p>"),
         headers=auth(),
     )
 
@@ -236,12 +245,82 @@ def test_unsupported_content_type_is_rejected(monkeypatch) -> None:
 
     response = http.post(
         "/api/messenger",
-        json=payload(content_type="markdown"),
+        json=payload(content_type="sms"),
         headers=auth(),
     )
 
     assert response.status_code == 422
     assert sent == []
+
+
+def test_v620_null_attachments_is_accepted(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+
+    response = http.post(
+        "/api/messenger",
+        json=payload(attachments=None),
+        headers=auth(),
+    )
+
+    assert response.status_code == 200
+    assert len(sent) == 1
+
+
+def test_v620_null_tags_and_attribs_are_accepted(monkeypatch) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+    data = payload()
+    data["campaign"]["tags"] = None
+    data["recipients"][0]["attribs"] = None
+
+    response = http.post("/api/messenger", json=data, headers=auth())
+
+    assert response.status_code == 200
+    assert len(sent) == 1
+    assert sent[0].get_content_subtype() == "html"
+
+
+@pytest.mark.parametrize("content_type", ["richtext", "markdown", "visual"])
+def test_rendered_non_plain_content_types_are_delivered_as_html(
+    monkeypatch, content_type
+) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+
+    response = http.post(
+        "/api/messenger",
+        json=payload(content_type=content_type),
+        headers=auth(),
+    )
+
+    assert response.status_code == 200
+    assert sent[0].get_content_subtype() == "html"
+
+
+def test_validation_failure_logs_only_sanitized_fields_and_correlation_id(
+    monkeypatch, caplog
+) -> None:
+    sent, _ = install_delivery(monkeypatch)
+    http = client(monkeypatch)
+
+    with caplog.at_level(logging.WARNING):
+        response = http.post(
+            "/api/messenger",
+            json=payload(content_type="sms"),
+            headers=auth(),
+        )
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["correlation_id"]
+    assert "content_type" in caplog.text
+    assert "value_error" in caplog.text
+    # No body, address, attributes, or auth material in diagnostics.
+    assert "reader@example.com" not in caplog.text
+    assert "unsubscribe/abc" not in caplog.text
+    assert "phone" not in caplog.text
+    assert "messenger-secret" not in caplog.text
 
 
 def test_missing_campaign_is_rejected(monkeypatch) -> None:
