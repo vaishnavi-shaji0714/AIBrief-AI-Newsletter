@@ -1076,6 +1076,15 @@ input[type="search"]:focus {
     min-height: 44px;
   }
   .chip { min-height: 44px; }
+  /* The mobile .wrap rule resets vertical padding; restore balanced spacing
+     around the topic row without changing its natural flex wrapping. */
+  .feature-grid { padding-bottom: 0; }
+  .topic-row {
+    padding-top: 28px;
+    padding-bottom: 28px;
+    justify-content: center;
+  }
+  .topic-row + .section { padding-top: 0; }
   .quiet-link { display: inline-flex; align-items: center; min-height: 44px; }
   .story-share .share-button { min-width: 44px; }
   .article-cta, .subscribe-band { padding: 22px; }
@@ -1100,7 +1109,6 @@ input[type="search"]:focus {
   .article-cta, .subscribe-band { padding: 20px; }
   .issue-nav a { padding: 14px; }
   .feature-card { padding: 22px; border-radius: 20px; }
-  .topic-row { justify-content: flex-start; }
   .account-row { gap: 6px; }
   .consent { font-size: 13px; display: flex; align-items: flex-start; gap: 8px; min-height: 44px; }
   .consent input { width: 18px; height: 18px; flex: none; margin-top: 2px; }
