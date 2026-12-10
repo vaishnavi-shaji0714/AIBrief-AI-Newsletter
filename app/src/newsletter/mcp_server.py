@@ -1,21 +1,25 @@
 """MCP server for The AI Brief.
 
-Tools can read published issues, search the archive, collect feeds, create a
-draft, and add a subscriber. They deliberately cannot send email: the send path
-still requires an approval row written by the owner in the review page.
+The private server can read the archive, collect feeds, create drafts, and add
+subscribers. The public server exposes only published-content reads. Neither
+server can send email; the send path requires owner approval in the review page.
 
 Run over stdio with:
 
     python -m newsletter.mcp_server
 
-The same server is mounted at /mcp in the web app for Streamable HTTP clients.
-Set MCP_TOKEN to require `Authorization: Bearer <token>`.
+The private server is mounted at /mcp and protected by MCP_TOKEN on HTTPS
+deployments. The separate public server is mounted at /mcp/public.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
+import threading
+import time
+from collections import deque
 from datetime import date
 from typing import Annotated, Any
 from urllib.parse import urlparse
@@ -30,6 +34,7 @@ from newsletter.db import close_pools, connection, init_pool
 from newsletter.public_site import (
     _canonical_issue,
     _issue_by_date,
+    _issue_json,
     _issue_rows,
     _read_minutes,
     _stories,
@@ -39,8 +44,17 @@ from newsletter.public_site import (
 log = logging.getLogger(__name__)
 
 mcp = MCPServer("The AI Brief")
+public_mcp = MCPServer(
+    "The AI Brief Public",
+    description="Read-only access to published AIBrief newsletter issues.",
+)
 
 _pools_ready = False
+
+
+def _ensure_public_pool() -> None:
+    settings = get_settings()
+    init_pool("app", settings.database_url, max_size=2)
 
 
 def _ensure_pools() -> None:
@@ -131,6 +145,67 @@ def search_issues(
     """Search published issues by subject, intro, story text, or source title."""
     _ensure_pools()
     return [_summary(row) for row in _search_issues(query, limit=limit)]
+
+
+@public_mcp.tool(name="list_issues", annotations=READ)
+def public_list_issues(
+    limit: Annotated[
+        int, Field(ge=1, le=20, description="Maximum issues to return.")
+    ] = 10,
+) -> list[dict[str, Any]]:
+    """List published live issues, newest first."""
+    _ensure_public_pool()
+    return [
+        _summary(row)
+        for row in _issue_rows(limit, statement_timeout_ms=5_000)
+    ]
+
+
+@public_mcp.tool(name="get_issue", annotations=READ)
+def public_get_issue(
+    issue_date: Annotated[
+        str,
+        Field(
+            max_length=10,
+            description="Issue date as YYYY-MM-DD. Empty returns the latest issue.",
+        ),
+    ] = "",
+) -> dict[str, Any]:
+    """Read one published live issue, including its stories and sources."""
+    _ensure_public_pool()
+    if issue_date:
+        try:
+            wanted = date.fromisoformat(issue_date)
+        except ValueError as exc:
+            raise ValueError("issue_date must be YYYY-MM-DD") from exc
+        row = _issue_by_date(wanted, statement_timeout_ms=5_000)
+    else:
+        rows = _issue_rows(1, statement_timeout_ms=5_000)
+        row = rows[0] if rows else None
+    if not row:
+        raise ValueError("No published issue found for that date")
+    result = _issue_json(row)
+    result.pop("sent_at", None)
+    return result
+
+
+@public_mcp.tool(name="search_issues", annotations=READ)
+def public_search_issues(
+    query: Annotated[
+        str, Field(min_length=1, max_length=120, description="Words to search for.")
+    ],
+    limit: Annotated[
+        int, Field(ge=1, le=20, description="Maximum issues to return.")
+    ] = 10,
+) -> list[dict[str, Any]]:
+    """Search published live issues by subject, story, or source title."""
+    _ensure_public_pool()
+    return [
+        _summary(row)
+        for row in _search_issues(
+            query, limit=limit, statement_timeout_ms=5_000
+        )
+    ]
 
 
 @mcp.tool(
@@ -307,7 +382,7 @@ def _transport_security() -> TransportSecuritySettings:
 
 
 class MCPTokenMiddleware:
-    """Require a bearer token when MCP_TOKEN is set."""
+    """Require a bearer token on HTTPS and whenever MCP_TOKEN is configured."""
 
     def __init__(self, app):
         self.app = app
@@ -356,9 +431,109 @@ class MCPTokenMiddleware:
         await self.app(scope, receive, send)
 
 
+class PublicMCPProtection:
+    """Bound anonymous request volume and duration per warm serverless instance."""
+
+    def __init__(
+        self,
+        app,
+        *,
+        max_requests: int = 120,
+        window_seconds: float = 60,
+        timeout_seconds: float = 10,
+    ) -> None:
+        self.app = app
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self.timeout_seconds = timeout_seconds
+        self._request_times: deque[float] = deque()
+        self._lock = threading.Lock()
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        now = time.monotonic()
+        retry_after = None
+        with self._lock:
+            while (
+                self._request_times
+                and now - self._request_times[0] >= self.window_seconds
+            ):
+                self._request_times.popleft()
+            if len(self._request_times) >= self.max_requests:
+                retry_after = max(
+                    1,
+                    int(self.window_seconds - (now - self._request_times[0])),
+                )
+            else:
+                self._request_times.append(now)
+        if retry_after is not None:
+            await self._respond(
+                send,
+                429,
+                b'{"error":"rate_limited"}',
+                [(b"retry-after", str(retry_after).encode())],
+            )
+            return
+
+        response_started = False
+
+        async def send_with_timeout(message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await asyncio.wait_for(
+                self.app(scope, receive, send_with_timeout),
+                timeout=self.timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            if not response_started:
+                await self._respond(send, 504, b'{"error":"request_timeout"}')
+
+    @staticmethod
+    async def _respond(
+        send,
+        status_code: int,
+        body: bytes,
+        extra_headers: list[tuple[bytes, bytes]] | None = None,
+    ) -> None:
+        headers = [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+            (b"cache-control", b"no-store"),
+        ]
+        if extra_headers:
+            headers.extend(extra_headers)
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status_code,
+                "headers": headers,
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+
 http_app = MCPTokenMiddleware(
     mcp.streamable_http_app(
         streamable_http_path="/",
+        json_response=True,
+        stateless_http=True,
+        max_request_body_size=65_536,
+        transport_security=_transport_security(),
+    )
+)
+public_http_app = PublicMCPProtection(
+    public_mcp.streamable_http_app(
+        streamable_http_path="/",
+        json_response=True,
+        stateless_http=True,
+        max_request_body_size=16_384,
         transport_security=_transport_security(),
     )
 )

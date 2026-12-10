@@ -120,14 +120,30 @@ def _read_minutes(intro: str, stories: list[dict]) -> int:
     return max(1, round(words / 220))
 
 
-def _issue_rows(limit: int, offset: int = 0) -> list[dict]:
+def _set_statement_timeout(cur, timeout_ms: int | None) -> None:
+    if timeout_ms is None:
+        return
+    if not 1 <= timeout_ms <= 10_000:
+        raise ValueError("statement_timeout_ms must be between 1 and 10000")
+    cur.execute("SET TRANSACTION READ ONLY")
+    cur.execute(
+        "SELECT set_config('statement_timeout', %s, true)",
+        (f"{timeout_ms}ms",),
+    )
+
+
+def _issue_rows(
+    limit: int, offset: int = 0, *, statement_timeout_ms: int | None = None
+) -> list[dict]:
     with connection("app") as conn:
         with conn.cursor() as cur:
+            _set_statement_timeout(cur, statement_timeout_ms)
             cur.execute(
                 f"""
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
                 WHERE status IN {_PUBLIC_STATUS_SQL}
+                  AND channel = 'live'
                   AND issue_date <= CURRENT_DATE
                 ORDER BY issue_date DESC, created_at DESC
                 LIMIT %s OFFSET %s
@@ -145,20 +161,27 @@ def _issue_count() -> int:
                 SELECT count(*) AS n
                 FROM issues
                 WHERE status IN {_PUBLIC_STATUS_SQL}
+                  AND channel = 'live'
                   AND issue_date <= CURRENT_DATE
                 """
             )
             return int(cur.fetchone()["n"])
 
 
-def _issue_by_date(issue_date: date) -> dict | None:
+def _issue_by_date(
+    issue_date: date, *, statement_timeout_ms: int | None = None
+) -> dict | None:
     with connection("app") as conn:
         with conn.cursor() as cur:
+            _set_statement_timeout(cur, statement_timeout_ms)
             cur.execute(
                 f"""
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
-                WHERE issue_date = %s AND status IN {_PUBLIC_STATUS_SQL}
+                WHERE issue_date = %s
+                  AND status IN {_PUBLIC_STATUS_SQL}
+                  AND channel = 'live'
+                  AND issue_date <= CURRENT_DATE
                 """,
                 (issue_date,),
             )
@@ -171,7 +194,9 @@ def _neighbours(issue_date: date) -> tuple[dict | None, dict | None]:
             cur.execute(
                 f"""
                 SELECT issue_date, subject FROM issues
-                WHERE status IN {_PUBLIC_STATUS_SQL} AND issue_date < %s
+                WHERE status IN {_PUBLIC_STATUS_SQL}
+                  AND channel = 'live'
+                  AND issue_date < %s
                 ORDER BY issue_date DESC LIMIT 1
                 """,
                 (issue_date,),
@@ -180,7 +205,10 @@ def _neighbours(issue_date: date) -> tuple[dict | None, dict | None]:
             cur.execute(
                 f"""
                 SELECT issue_date, subject FROM issues
-                WHERE status IN {_PUBLIC_STATUS_SQL} AND issue_date > %s
+                WHERE status IN {_PUBLIC_STATUS_SQL}
+                  AND channel = 'live'
+                  AND issue_date > %s
+                  AND issue_date <= CURRENT_DATE
                 ORDER BY issue_date ASC LIMIT 1
                 """,
                 (issue_date,),
@@ -197,7 +225,9 @@ def _search_pattern(query: str) -> str:
     return f"%{escaped}%"
 
 
-def search_issues(query: str, limit: int = 50) -> list[dict]:
+def search_issues(
+    query: str, limit: int = 50, *, statement_timeout_ms: int | None = None
+) -> list[dict]:
     """Search published issues. Used by the HTML page, API, and MCP tools."""
     query = (query or "").strip()[:120]
     if not query:
@@ -205,11 +235,13 @@ def search_issues(query: str, limit: int = 50) -> list[dict]:
     pattern = _search_pattern(query)
     with connection("app") as conn:
         with conn.cursor() as cur:
+            _set_statement_timeout(cur, statement_timeout_ms)
             cur.execute(
                 f"""
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
                 WHERE status IN {_PUBLIC_STATUS_SQL}
+                  AND channel = 'live'
                   AND issue_date <= CURRENT_DATE
                   AND (
                     subject ILIKE %s ESCAPE '\\'
@@ -699,24 +731,19 @@ def llms_txt() -> Response:
             f"- [RSS]({base}/rss.xml)",
             f"- [Sitemap]({base}/sitemap.xml)",
             f"- [Search API]({base}/api/search?q=agent)",
-            f"- [MCP endpoint]({base}/mcp)",
+            f"- [Public MCP endpoint]({base}/mcp/public/)",
             "",
             "Every issue is available as Markdown and JSON by appending `.md` or "
             "`.json` to its archive URL.",
             "",
-            "## MCP tools",
+            "## Public MCP tools",
             "",
             "- `list_issues`: list published issues.",
             "- `get_issue`: read one published issue by date.",
             "- `search_issues`: search published issues.",
-            "- `collect_feeds`: fetch the configured RSS feeds into the item pool.",
-            "- `create_draft`: run the pipeline and create a draft for human review.",
-            "- `list_drafts`: list drafts waiting for review.",
-            "- `get_issue_status`: read one issue's status.",
-            "- `subscribe_email`: add an address to the double opt-in list.",
             "",
-            "MCP tools cannot send email. A draft must be approved by the owner in "
-            "the review page before the send path will accept it.",
+            f"Connect using Streamable HTTP at {base}/mcp/public/. The public "
+            "endpoint is stateless and needs no authentication.",
             "",
             "## Contact",
             "",

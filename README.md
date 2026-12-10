@@ -59,8 +59,9 @@ Fill every empty value in `.env`. Do not commit it. Notes:
 - `SESSION_SECRET` signs reader sign-in codes and session cookies. Generate it
   with `python -c "import secrets; print(secrets.token_hex(32))"`. Rotating it
   invalidates every outstanding code and signs every reader out.
-- `MCP_TOKEN` protects the `/mcp` endpoint. Generate it the same way. If it is
-  empty, the endpoint is unauthenticated; do not leave it empty in production.
+- `MCP_TOKEN` protects the private `/mcp/` endpoint. Generate it the same way.
+  An empty token makes HTTPS deployments fail closed with HTTP 503; only local
+  HTTP development can use the private endpoint without a token.
 - `PRACTICE_MODE=true` until three practice issues are reviewed.
 
 The Compose file builds `DATABASE_URL` and `AGENT_DATABASE_URL` from the
@@ -175,7 +176,8 @@ The app serves the whole reader-facing site. No separate static build is needed.
 | `/llms.txt` | Publication summary, issues, MCP tools, and machine-readable links |
 | `/sitemap.xml` | Home, archive, About, How, search, privacy, and every issue |
 | `/privacy` | Privacy policy |
-| `/mcp` | MCP Streamable HTTP endpoint (bearer token when `MCP_TOKEN` is set) |
+| `/mcp/` | Private MCP Streamable HTTP endpoint (Bearer token required in production) |
+| `/mcp/public/` | Public, read-only MCP Streamable HTTP endpoint |
 | `/review` | Owner-only review queue |
 
 The archive reads only issues with `status = 'sent'` and `channel = 'live'`.
@@ -190,39 +192,77 @@ shows the listmonk subscription status and an unsubscribe button. No password
 or reader account is stored. Codes are accepted only for addresses that are
 already on the list, and unknown addresses receive the same generic response.
 
-### MCP server
+### MCP servers
 
-The MCP server exposes the archive and the drafting pipeline to an MCP host.
-It cannot send email.
+The public, read-only Streamable HTTP endpoint is
+`https://aibrief-ai-newsletter.vercel.app/mcp/public/`. It is stateless and
+requires no authentication. It exposes exactly three tools and only published
+`live` issues:
+
+- `list_issues`
+- `get_issue`
+- `search_issues`
+
+Example configuration for clients using the common `mcpServers` HTTP format:
+
+```json
+{
+  "mcpServers": {
+    "aibrief-public": {
+      "type": "http",
+      "url": "https://aibrief-ai-newsletter.vercel.app/mcp/public/"
+    }
+  }
+}
+```
+
+For MCP Inspector, choose **Streamable HTTP**, enter that URL, and leave
+authentication empty. The endpoint returns empty `resources/list` and
+`prompts/list` results. A request to `/mcp/public` without the final slash gets
+a 307 redirect to `/mcp/public/`.
+
+The existing `/mcp/` endpoint remains private, requires the `MCP_TOKEN` Bearer
+header on HTTPS deployments, and retains all eight tools. It is also stateless
+for serverless compatibility. No OAuth discovery endpoint is implemented:
+OAuth is not needed for the public endpoint, and the private endpoint uses its
+existing Bearer-token authentication. A client that supports only OAuth must
+use a different client or the public endpoint.
+
+The private server can also be run over stdio:
 
 ```powershell
 # stdio transport
 docker compose exec -T app python -m newsletter.mcp_server
 ```
 
-Point your MCP host at that command, or connect it to
-`https://<NEWSLETTER_DOMAIN>/mcp` for Streamable HTTP. Set `MCP_TOKEN` and send:
+For private remote access, configure your MCP client to use
+`https://<NEWSLETTER_DOMAIN>/mcp/` and send:
 
 ```text
 Authorization: Bearer <MCP_TOKEN>
 ```
 
-Tools:
+Keep the token in the client's secret store; do not put it in a shared config.
+
+Private tools:
 
 | Tool | What it does |
 | --- | --- |
-| `list_issues` | List published issues. |
-| `get_issue` | Read one published issue, stories, and sources. |
-| `search_issues` | Search published issues. |
+| `list_issues` | List published live issues. |
+| `get_issue` | Read a published live issue by date. |
+| `search_issues` | Search published live issues. |
 | `collect_feeds` | Fetch the configured RSS feeds. |
-| `create_draft` | Collect, research, write, check, and save a draft. |
+| `create_draft` | Generate a draft for human review. |
 | `list_drafts` | List drafts waiting for review. |
-| `get_issue_status` | Read status, approval, and send time. |
-| `subscribe_email` | Add an address to the double opt-in list. |
+| `get_issue_status` | Read issue status and approval details. |
+| `subscribe_email` | Start the existing double opt-in subscription flow. |
 
-`create_draft` returns a `review_url`. The owner opens that URL, reads the
-draft, and approves it. Approval publishes the issue and writes the approval row; Send emails it.
-There is no MCP tool that sends or approves an issue.
+`create_draft` returns a `review_url`. The owner must open that URL, review, and
+approve the draft. There is no MCP tool that approves or sends an issue. The
+public endpoint has a 16 KiB request-body cap, 5-second database statement
+timeout, 10-second request timeout, and a best-effort 120-request/minute
+per-warm-instance limit. These process-local limits do not provide a global
+distributed rate limit across serverless instances.
 
 ## 3. Finish listmonk setup
 
@@ -577,8 +617,9 @@ sanitized failure logging.
   `SameSite=Lax` session cookie. No password is stored. Rotating
   `SESSION_SECRET` invalidates every outstanding code and signs every reader
   out. Codes are only sent to addresses already on the list.
-- `/mcp` requires `Authorization: Bearer $MCP_TOKEN` when the token is set. MCP
-  tools cannot send or approve an issue; approval stays in `/review`.
+- `/mcp/` requires `Authorization: Bearer $MCP_TOKEN` in production and fails
+  closed with HTTP 503 if `MCP_TOKEN` is empty. `/mcp/public/` has a separate
+  registry containing only read-only published-content tools.
 - `POST /api/messenger` requires `MESSENGER_USERNAME` / `MESSENGER_PASSWORD`.
   It rejects sender overrides, verifies every recipient against listmonk, and
   keeps a campaign+subscriber delivery ledger. Do not expose it without those
@@ -601,8 +642,9 @@ sanitized failure logging.
   documented `search` parameter, so grant `subscribers:get` and list `get` on
   `LISTMONK_LIST_ID`; do not grant `subscribers:sql_query`.
 - **Sign-in returns 503**: `SESSION_SECRET` or `SMTP_HOST` is missing.
-- **MCP returns 401**: send `Authorization: Bearer <MCP_TOKEN>` or clear
-  `MCP_TOKEN` for local-only testing.
+- **Private MCP returns 401**: send `Authorization: Bearer <MCP_TOKEN>`.
+- **Private MCP returns 503**: configure `MCP_TOKEN`; HTTPS deployments never
+  make `/mcp/` unauthenticated when the token is absent.
 - **MCP returns 421 behind a domain**: the site host is missing from the
   transport security allowlist. It is derived from `SITE_URL`; check that value.
 - **Draft fails with "research failed"**: a source page needs JavaScript or

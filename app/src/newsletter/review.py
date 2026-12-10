@@ -52,12 +52,16 @@ TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 try:  # MCP is optional for local tests; it is installed in the container.
     from newsletter.mcp_server import http_app as mcp_http_app
-    from newsletter.mcp_server import mcp as mcp_server
+    from newsletter.mcp_server import mcp as private_mcp_server
+    from newsletter.mcp_server import public_mcp as public_mcp_server
+    from newsletter.mcp_server import public_http_app as public_mcp_http_app
 
     MCP_ENABLED = True
 except Exception as exc:  # pragma: no cover - depends on the local environment
     mcp_http_app = None
-    mcp_server = None
+    private_mcp_server = None
+    public_mcp_server = None
+    public_mcp_http_app = None
     MCP_ENABLED = False
     log.warning("MCP server unavailable: %s", exc)
 
@@ -75,19 +79,20 @@ async def lifespan(app: FastAPI):
     init_pool("agent", settings.agent_database_url)
     if settings.site_url.startswith("https://"):
         if not settings.mcp_token:
-            log.warning("MCP_TOKEN is empty; /mcp is unauthenticated")
+            log.warning(
+                "MCP_TOKEN is empty; /mcp is disabled (503) for HTTPS deployments"
+            )
         if not settings.session_secret:
             log.warning("SESSION_SECRET is empty; reader sign-in is disabled")
     if settings.enable_scheduler:
         start_scheduler()
     stack = AsyncExitStack()
-    if mcp_server is not None:
+    for server in (private_mcp_server, public_mcp_server):
+        if server is None:
+            continue
         try:
-            await stack.enter_async_context(mcp_server.session_manager.run())
+            await stack.enter_async_context(server.session_manager.run())
         except RuntimeError:
-            # The MCP session manager can only be started once per process.
-            # Production runs one app lifespan; this guard keeps repeated
-            # TestClient lifespans from failing the suite.
             log.warning("MCP session manager was already started; skipping")
     log.info("Review app started")
     try:
@@ -130,6 +135,20 @@ async def protect_personalised_html(request: Request, call_next):
 app.include_router(public_router)
 app.include_router(reader_router)
 app.include_router(messenger_router)
+
+
+@app.api_route(
+    "/mcp/public",
+    methods=["GET", "POST", "DELETE", "OPTIONS"],
+    include_in_schema=False,
+)
+def redirect_public_mcp_trailing_slash(request: Request) -> RedirectResponse:
+    query = f"?{request.url.query}" if request.url.query else ""
+    return RedirectResponse(f"/mcp/public/{query}", status_code=307)
+
+
+if public_mcp_http_app is not None:
+    app.mount("/mcp/public", public_mcp_http_app)
 if mcp_http_app is not None:
     app.mount("/mcp", mcp_http_app)
 app.mount(
