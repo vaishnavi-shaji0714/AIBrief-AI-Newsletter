@@ -11,11 +11,24 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
+from newsletter.auth import SESSION_COOKIE, verify_session_token
 from newsletter.config import get_settings
 from newsletter.db import connection
+from newsletter.sharing import (
+    GITHUB_REPOSITORY_URL,
+    PUBLIC_ISSUE_STATUSES,
+    share_links,
+    story_permalink,
+)
 
 router = APIRouter()
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+
+# Rendered safely: the values come from a local constant, never user input.
+# Keeping it derived means the SQL and the sharing rules cannot drift apart.
+_PUBLIC_STATUS_SQL = "(" + ", ".join(
+    f"'{status}'" for status in sorted(PUBLIC_ISSUE_STATUSES)
+) + ")"
 
 PAGE_SIZE = 12
 MONTHS = (
@@ -47,6 +60,29 @@ def format_date(value: date | datetime | str, style: str = "long") -> str:
 
 
 TEMPLATES.env.globals["format_date"] = format_date
+# Sharing helpers are shared with the newsletter HTML so the website and the
+# email cannot drift apart, and so both are covered by one test module.
+TEMPLATES.env.globals["share_links"] = share_links
+TEMPLATES.env.globals["story_permalink"] = story_permalink
+TEMPLATES.env.globals["github_repository"] = GITHUB_REPOSITORY_URL
+
+
+def _is_signed_in(request: Request) -> bool:
+    """True when the request carries a valid reader session cookie.
+
+    Only the boolean is exposed to templates. The address itself stays out of
+    the shared context so no public page can render a reader's email by
+    accident.
+    """
+    settings = get_settings()
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token or not settings.session_secret:
+        return False
+    return bool(
+        verify_session_token(
+            token, settings.session_secret, settings.session_ttl_days
+        )
+    )
 
 
 def _base_context(
@@ -64,6 +100,7 @@ def _base_context(
         "description": description,
         "canonical": canonical,
         "session_days": settings.session_ttl_days,
+        "signed_in": _is_signed_in(request),
     }
 
 
@@ -87,10 +124,10 @@ def _issue_rows(limit: int, offset: int = 0) -> list[dict]:
     with connection("app") as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
-                WHERE status IN ('approved', 'sending', 'sent')
+                WHERE status IN {_PUBLIC_STATUS_SQL}
                   AND issue_date <= CURRENT_DATE
                 ORDER BY issue_date DESC, created_at DESC
                 LIMIT %s OFFSET %s
@@ -104,10 +141,10 @@ def _issue_count() -> int:
     with connection("app") as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 SELECT count(*) AS n
                 FROM issues
-                WHERE status IN ('approved', 'sending', 'sent')
+                WHERE status IN {_PUBLIC_STATUS_SQL}
                   AND issue_date <= CURRENT_DATE
                 """
             )
@@ -118,10 +155,10 @@ def _issue_by_date(issue_date: date) -> dict | None:
     with connection("app") as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
-                WHERE issue_date = %s AND status IN ('approved', 'sending', 'sent')
+                WHERE issue_date = %s AND status IN {_PUBLIC_STATUS_SQL}
                 """,
                 (issue_date,),
             )
@@ -132,18 +169,18 @@ def _neighbours(issue_date: date) -> tuple[dict | None, dict | None]:
     with connection("app") as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 SELECT issue_date, subject FROM issues
-                WHERE status IN ('approved', 'sending', 'sent') AND issue_date < %s
+                WHERE status IN {_PUBLIC_STATUS_SQL} AND issue_date < %s
                 ORDER BY issue_date DESC LIMIT 1
                 """,
                 (issue_date,),
             )
             older = cur.fetchone()
             cur.execute(
-                """
+                f"""
                 SELECT issue_date, subject FROM issues
-                WHERE status IN ('approved', 'sending', 'sent') AND issue_date > %s
+                WHERE status IN {_PUBLIC_STATUS_SQL} AND issue_date > %s
                 ORDER BY issue_date ASC LIMIT 1
                 """,
                 (issue_date,),
@@ -169,10 +206,10 @@ def search_issues(query: str, limit: int = 50) -> list[dict]:
     with connection("app") as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 SELECT id, issue_date, subject, preheader, intro, stories, sent_at
                 FROM issues
-                WHERE status IN ('approved', 'sending', 'sent')
+                WHERE status IN {_PUBLIC_STATUS_SQL}
                   AND issue_date <= CURRENT_DATE
                   AND (
                     subject ILIKE %s ESCAPE '\\'

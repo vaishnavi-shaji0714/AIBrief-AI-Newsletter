@@ -28,6 +28,7 @@ from newsletter.messenger import router as messenger_router
 from newsletter.public_site import router as public_router
 from newsletter.reader import router as reader_router
 from newsletter.scheduler import shutdown_scheduler, start_scheduler
+from newsletter.sharing import public_issue_share_url
 from newsletter.sending import (
     ApprovalError,
     approve_issue,
@@ -104,6 +105,27 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+
+@app.middleware("http")
+async def protect_personalised_html(request: Request, call_next):
+    """Keep a signed-in render from being cached and served to another reader.
+
+    Public HTML varies only by the session cookie (the header shows ``Account``
+    or ``Sign in``), but a shared cache cannot see that without a hint. Feeds,
+    JSON and static files are identical for everyone and stay cacheable.
+    """
+    response = await call_next(request)
+    content_type = response.headers.get("content-type", "")
+    if content_type.startswith("text/html"):
+        response.headers.setdefault("Cache-Control", "private, no-cache")
+        existing = response.headers.get("vary")
+        if existing:
+            if "cookie" not in existing.lower():
+                response.headers["Vary"] = f"{existing}, Cookie"
+        else:
+            response.headers["Vary"] = "Cookie"
+    return response
 
 app.include_router(public_router)
 app.include_router(reader_router)
@@ -308,10 +330,17 @@ def review_preview(
     if not row:
         raise HTTPException(status_code=404, detail="Issue not found")
     issue = issue_from_row(row)
+    # Preview is private, but the share block must show what recipients will
+    # actually get: the canonical URL only for an issue the public site serves
+    # (published status and a non-future date), otherwise the public homepage.
+    share_url = public_issue_share_url(
+        settings.site_url, issue.issue_date, row["status"]
+    )
     fragment = render_issue_fragment(
         issue,
         unsubscribe_url=f"{settings.site_url.rstrip('/')}/subscription",
         site_url=settings.site_url,
+        share_url=share_url,
     )
     return HTMLResponse(render_email_document(fragment, issue.subject))
 

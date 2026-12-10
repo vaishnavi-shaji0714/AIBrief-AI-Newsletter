@@ -12,7 +12,15 @@ from urllib.parse import quote
 import httpx
 
 from newsletter.config import Settings
-from newsletter.models import Issue
+from newsletter.models import Issue, Story
+from newsletter.sharing import (
+    GITHUB_REPOSITORY_URL,
+    home_url,
+    is_public_url,
+    public_issue_share_url,
+    share_links,
+    story_permalink,
+)
 
 log = logging.getLogger(__name__)
 
@@ -34,16 +42,91 @@ def _paragraphs(text: str) -> str:
     return "".join(f"<p style='margin:0 0 14px'>{part}</p>" for part in parts)
 
 
+def _share_pill(label: str, href: str) -> str:
+    """One email-safe share link: inline styles, no images, no scripts."""
+    return (
+        f'<a href="{html.escape(href, quote=True)}" '
+        'style="display:inline-block;margin:0 6px 8px 0;padding:8px 13px;'
+        'border:1px solid #dcdcd8;border-radius:999px;background:#ffffff;'
+        'color:#222222;font-size:13px;font-weight:600;text-decoration:none">'
+        f"{label}</a>"
+    )
+
+
+def _share_section(links: dict[str, str], target: str) -> str:
+    """Compact sharing block above the subscription/unsubscribe footer."""
+    if not links:
+        return ""
+    pills = "".join(
+        [
+            _share_pill("Share on LinkedIn", links["linkedin"]),
+            _share_pill("Share on X", links["x"]),
+            _share_pill("Share on WhatsApp", links["whatsapp"]),
+            _share_pill("Share via Email", links["email"]),
+            _share_pill("Share on Reddit", links["reddit"]),
+        ]
+    )
+    return f"""
+    <div style="max-width:640px;margin:0 auto;padding:24px 0 6px;border-top:1px solid #e5e5e5">
+      <p style="font-size:19px;font-weight:700;color:#111111;margin:0 0 6px">
+        Enjoyed today&rsquo;s briefing?
+      </p>
+      <p style="font-size:14px;color:#555555;margin:0 0 16px">
+        Share The AI Brief with your network and help others stay ahead of AI.
+      </p>
+      <p style="margin:0 0 14px">{pills}</p>
+      <p style="font-size:13px;color:#777777;margin:0">
+        <a href="{html.escape(target, quote=True)}" style="color:#777777">Read Online</a>
+        &nbsp;&middot;&nbsp;
+        <a href="{html.escape(GITHUB_REPOSITORY_URL, quote=True)}" style="color:#777777">View on GitHub</a>
+      </p>
+    </div>
+    """
+
+
+def _story_share_line(issue_target: str, story: Story) -> str:
+    """One compact line per story, only when a real story anchor exists."""
+    links = share_links(story_permalink(issue_target, story.id), story.headline)
+    if not links:
+        return ""
+    parts = [
+        f'<a href="{html.escape(links["x"], quote=True)}" style="color:#777777">X</a>',
+        f'<a href="{html.escape(links["linkedin"], quote=True)}" style="color:#777777">LinkedIn</a>',
+        f'<a href="{html.escape(links["whatsapp"], quote=True)}" style="color:#777777">WhatsApp</a>',
+    ]
+    return (
+        '<p style="margin:8px 0 0;font-size:13px;color:#777777">'
+        "Share this story: " + " &middot; ".join(parts) + "</p>"
+    )
+
+
 def render_issue_fragment(
     issue: Issue,
     *,
     unsubscribe_url: str,
     site_url: str,
+    share_url: str | None = None,
 ) -> str:
-    """HTML fragment used both for test emails and listmonk campaigns."""
+    """HTML fragment used both for test emails and listmonk campaigns.
+
+    ``share_url`` is the canonical public address of the published issue. When
+    it is missing, private, or points at an unpublished issue, sharing falls
+    back to the public homepage so no email ever contains a broken link.
+    """
+    fallback = home_url(site_url)
+    issue_target = ""
+    if share_url and is_public_url(str(share_url).strip()):
+        issue_target = str(share_url).strip()
+    target = issue_target or fallback
+    links = share_links(target, issue.subject)
+    share_html = _share_section(links, target)
+
     stories_html = []
     for story in issue.stories:
         source_url = html.escape(str(story.source_url), quote=True)
+        story_share = (
+            _story_share_line(issue_target, story) if issue_target else ""
+        )
         stories_html.append(
             f"""
             <section style="margin:0 0 30px">
@@ -63,6 +146,7 @@ def render_issue_fragment(
                 Source:
                 <a href="{source_url}" style="color:#0b57d0">{html.escape(story.source_title)}</a>
               </p>
+              {story_share}
             </section>
             """
         )
@@ -84,7 +168,7 @@ def render_issue_fragment(
       {_paragraphs(issue.intro)}
       <hr style="border:none;border-top:1px solid #e5e5e5;margin:26px 0">
       {''.join(stories_html)}
-      <hr style="border:none;border-top:1px solid #e5e5e5;margin:26px 0">
+      {share_html}
       <p style="font-size:13px;color:#777;line-height:1.5">
         You are reading The AI Brief, an AI newsletter for
         people who build software.
@@ -109,7 +193,13 @@ def render_email_document(fragment: str, subject: str) -> str:
 </html>"""
 
 
-def _text_body(issue: Issue, unsubscribe_url: str) -> str:
+def _text_body(
+    issue: Issue,
+    unsubscribe_url: str,
+    *,
+    share_url: str | None = None,
+    site_url: str = "",
+) -> str:
     lines = [
         issue.subject,
         "",
@@ -136,6 +226,31 @@ def _text_body(issue: Issue, unsubscribe_url: str) -> str:
                 "",
             ]
         )
+
+    # Same safe-fallback rule as the HTML: share the published issue when we
+    # have a public address for it, otherwise the homepage, otherwise nothing.
+    target = ""
+    if share_url and is_public_url(str(share_url).strip()):
+        target = str(share_url).strip()
+    elif site_url and is_public_url(home_url(site_url)):
+        target = home_url(site_url)
+    links = share_links(target, issue.subject) if target else {}
+    if links:
+        lines.extend(
+            [
+                "Enjoyed today's briefing?",
+                "Share The AI Brief with your network and help others stay ahead of AI.",
+                f"  LinkedIn: {links['linkedin']}",
+                f"  X: {links['x']}",
+                f"  WhatsApp: {links['whatsapp']}",
+                f"  Email: {links['email']}",
+                f"  Reddit: {links['reddit']}",
+                f"  Read online: {target}",
+                f"  GitHub: {GITHUB_REPOSITORY_URL}",
+                "",
+            ]
+        )
+
     lines.append(f"Unsubscribe: {unsubscribe_url}")
     return "\n".join(lines).strip()
 
@@ -146,6 +261,7 @@ def send_smtp(
     *,
     to_email: str,
     kind: str,
+    share_status: str | None = None,
 ) -> str:
     if not settings.smtp_host:
         raise RuntimeError("SMTP_HOST is not configured")
@@ -155,10 +271,19 @@ def send_smtp(
     prefix = "[TEST] " if kind == "test" else "[Practice] "
     subject = prefix + issue.subject
     unsubscribe_url = f"{settings.site_url.rstrip('/')}/subscription"
+    # Test mail is a rehearsal and may be for an unpublished draft, so it always
+    # shares the public homepage. Practice mail only links an issue the public
+    # site would actually serve (status checked by the caller).
+    share_url = None
+    if kind == "practice":
+        share_url = public_issue_share_url(
+            settings.site_url, issue.issue_date, share_status
+        )
     fragment = render_issue_fragment(
         issue,
         unsubscribe_url=unsubscribe_url,
         site_url=settings.site_url,
+        share_url=share_url,
     )
 
     message = EmailMessage()
@@ -168,7 +293,14 @@ def send_smtp(
     message["Message-ID"] = make_msgid(
         domain=settings.from_email.split("@")[-1] or "aibrief.dev"
     )
-    message.set_content(_text_body(issue, unsubscribe_url))
+    message.set_content(
+        _text_body(
+            issue,
+            unsubscribe_url,
+            share_url=share_url,
+            site_url=settings.site_url,
+        )
+    )
     message.add_alternative(render_email_document(fragment, subject), subtype="html")
 
     context = ssl.create_default_context()
@@ -326,14 +458,23 @@ def _listmonk_auth(settings: Settings) -> tuple[str, str]:
     return (settings.listmonk_api_user, settings.listmonk_api_token)
 
 
-def _campaign_payload(settings: Settings, issue: Issue) -> dict:
+def _campaign_payload(
+    settings: Settings, issue: Issue, *, status: str | None = None
+) -> dict:
     if not settings.listmonk_list_id:
         raise RuntimeError("LISTMONK_LIST_ID is not configured")
+    # Only an issue the public site would actually serve gets an issue-specific
+    # share link. Status matters as much as the date: a draft dated today is
+    # still a 404 on the public archive.
+    share_url = public_issue_share_url(
+        settings.site_url, issue.issue_date, status
+    )
     fragment = render_issue_fragment(
         issue,
         # listmonk replaces this Go template expression per subscriber.
         unsubscribe_url="{{ UnsubscribeURL }}",
         site_url=settings.site_url,
+        share_url=share_url,
     )
     return {
         "name": f"AI Brief {issue.issue_date.isoformat()}",
@@ -344,7 +485,12 @@ def _campaign_payload(settings: Settings, issue: Issue) -> dict:
         "messenger": settings.listmonk_messenger,
         "content_type": "html",
         "body": fragment,
-        "altbody": _text_body(issue, "{{ UnsubscribeURL }}"),
+        "altbody": _text_body(
+            issue,
+            "{{ UnsubscribeURL }}",
+            share_url=share_url,
+            site_url=settings.site_url,
+        ),
         "tags": ["ai-brief", issue.issue_date.isoformat()],
     }
 
@@ -384,6 +530,7 @@ def create_or_get_campaign(
     issue: Issue,
     *,
     campaign_id: int | None = None,
+    status: str | None = None,
 ) -> int:
     """Create the campaign or return the existing one, without starting it.
 
@@ -420,7 +567,7 @@ def create_or_get_campaign(
                     )
                     updated = client.put(
                         f"{base}/api/campaigns/{campaign_id}",
-                        json=_campaign_payload(settings, issue),
+                        json=_campaign_payload(settings, issue, status=status),
                     )
                     if updated.status_code >= 400:
                         raise RuntimeError(
@@ -433,7 +580,8 @@ def create_or_get_campaign(
                 )
 
         response = client.post(
-            f"{base}/api/campaigns", json=_campaign_payload(settings, issue)
+            f"{base}/api/campaigns",
+            json=_campaign_payload(settings, issue, status=status),
         )
         if response.status_code >= 400:
             raise RuntimeError(

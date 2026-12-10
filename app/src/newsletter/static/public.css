@@ -199,6 +199,7 @@ img, svg { max-width: 100%; }
   font-weight: 700;
   color: var(--muted);
   text-decoration: none;
+  white-space: nowrap;
   border-radius: 999px;
 }
 .nav-signin:hover { color: var(--ink); background: var(--surface-2); }
@@ -235,6 +236,38 @@ html[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
   html:not([data-theme="light"]) .theme-toggle .icon-sun { display: block; }
   html:not([data-theme="light"]) .theme-toggle .icon-moon { display: none; }
 }
+
+/* Hamburger. Hidden on desktop; the desktop nav keeps working unchanged. */
+
+.nav-toggle {
+  display: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+.nav-toggle:hover { background: var(--surface-2); transform: none; }
+.nav-toggle svg { width: 18px; height: 18px; }
+.nav-toggle .icon-close { display: none; }
+.site-header[data-nav-open] .nav-toggle .icon-menu { display: none; }
+.site-header[data-nav-open] .nav-toggle .icon-close { display: block; }
+
+/* Only ever shown inside the collapsed mobile menu. */
+.nav-menu-only { display: none; }
+
+/* Typography never breaks out of its box on a narrow screen. */
+h1, h2, h3, .lede, .issue-title, .archive-card h2, .feature-card h2 {
+  overflow-wrap: break-word;
+}
+.source a, .fine a, .issue-nav strong, .account-value {
+  overflow-wrap: anywhere;
+}
+img { height: auto; }
 
 /* Typography */
 
@@ -714,6 +747,7 @@ input[type="search"]:focus {
 .share-button {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
   padding: 7px 12px;
   border: 1px solid var(--line);
@@ -726,8 +760,26 @@ input[type="search"]:focus {
   cursor: pointer;
 }
 .share-button:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-.share-button svg { width: 14px; height: 14px; }
+.share-button svg { width: 14px; height: 14px; flex: none; }
 .share-button.copied { border-color: var(--accent); color: var(--accent); }
+
+/* Per-story sharing, kept compact so four stories do not feel like a wall of
+   buttons. */
+.story-share {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin: 14px 0 6px;
+}
+.story-share .tool-label {
+  margin-right: 4px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
 
 .article-body { padding-top: 24px; }
 .article-body .intro {
@@ -922,27 +974,148 @@ input[type="search"]:focus {
 
 @media (max-width: 760px) {
   .wrap { padding: 0 18px; }
-  .header-inner { min-height: 64px; gap: 12px; }
-  .site-nav { display: none; }
+  .header-inner { min-height: 64px; gap: 8px; flex-wrap: wrap; }
+
+  /* Baseline without JavaScript: the same links render as a plain,
+     always-visible list. No menu state is needed to reach any page, so a
+     failed script leaves the site fully navigable. */
+  .site-nav {
+    order: 3;
+    flex-basis: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    margin: 0 0 8px;
+    padding: 0;
+    font-size: 16px;
+  }
+
+  /* With JavaScript the identical list becomes a collapsible drawer below
+     the sticky header, removed from the tab order entirely while closed. */
+  .has-js .header-inner { flex-wrap: nowrap; }
+  .has-js .site-nav {
+    order: 0;
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    flex-basis: auto;
+    display: none;
+    margin: 0;
+    padding: 4px 18px 16px;
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    box-shadow: 0 20px 40px rgba(32, 28, 20, 0.16);
+  }
+  .has-js .site-header[data-nav-open] .site-nav { display: flex; }
+  .site-nav a {
+    display: flex;
+    align-items: center;
+    min-height: 46px;
+    padding: 6px 2px;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink);
+  }
+  .site-nav a:last-child { border-bottom: 0; }
+  .site-nav a[aria-current="page"] {
+    font-weight: 800;
+    padding-left: 12px;
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .nav-menu-only { display: flex; }
+  .site-nav .nav-menu-cta {
+    justify-content: center;
+    margin-top: 14px;
+    padding: 6px 14px;
+    border: 1px solid var(--ink);
+    border-radius: 999px;
+    background: var(--ink);
+    color: var(--bg);
+    font-weight: 750;
+    box-shadow: none;
+  }
+  .site-nav .nav-menu-cta:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  /* Sign in / Account stays in the header; Subscribe moves into the menu so
+     the row fits a 320px screen without scrolling. 44px targets for both. */
+  .nav-signin {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 8px 11px;
+  }
+  .nav-subscribe { display: none; }
+  .has-js .nav-toggle { display: grid; width: 44px; height: 44px; }
+
   .brand-text { font-size: 16px; }
   .brand-text small { font-size: 8.5px; }
-  .nav-signin { display: none; }
-  .nav-subscribe { padding: 8px 14px; }
-  .theme-toggle { width: 36px; height: 36px; }
-  .hero { padding-top: 54px; }
+  .brand { min-height: 44px; }
+  .theme-toggle { width: 44px; height: 44px; }
+  .hero { padding-top: 44px; padding-bottom: 28px; }
+  .page-head { padding-top: 44px; }
+  .section { padding-top: 48px; }
   .feature-card { padding: 26px; }
+  .issue-card { min-height: 0; padding: 22px; }
+  .archive-card { padding: 22px; }
   .fields, .search-form { grid-template-columns: 1fr; }
-  button { width: 100%; }
+  /* Full-width submit buttons, but only inside forms. Utility pills such as
+     the share row and the theme toggle keep their natural width. */
+  .fields button,
+  .search-form button,
+  .auth-card form button { width: 100%; min-height: 46px; }
   .issue-row { grid-template-columns: 1fr auto; gap: 6px 12px; }
   .issue-date { grid-column: 1 / -1; }
   .footer-top { grid-template-columns: 1fr; gap: 22px; }
   .footer-nav { grid-template-columns: 1fr 1fr; }
+  .footer-nav a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .chip { min-height: 44px; }
+  .quiet-link { display: inline-flex; align-items: center; min-height: 44px; }
+  .story-share .share-button { min-width: 44px; }
   .article-cta, .subscribe-band { padding: 22px; }
   .issue-nav { grid-template-columns: 1fr; }
   .issue-nav .next { text-align: left; }
-  .article-tools { gap: 6px; }
-  .share-button { padding: 7px 10px; font-size: 12px; }
+  .article-tools { gap: 7px; padding: 12px 0; }
+  .story-share { gap: 7px; }
+  .share-button { min-height: 44px; padding: 8px 13px; font-size: 13px; }
   .auth-card { margin-top: 40px; padding: 24px; }
+  .site-footer { margin-top: 56px; padding: 32px 0 36px; }
+  .section-head { flex-wrap: wrap; }
+  .pagination { gap: 10px; }
+}
+
+@media (max-width: 480px) {
+  h1 { font-size: clamp(32px, 9vw, 46px); }
+  .article-head h1 { font-size: clamp(30px, 8.5vw, 38px); }
+  .hero { padding-top: 34px; }
+  .hero-actions { gap: 10px; }
+  .hero-actions .button { width: 100%; }
+  .article-head .lede, .story-body, .article-body .intro { font-size: 18px; }
+  .article-cta, .subscribe-band { padding: 20px; }
+  .issue-nav a { padding: 14px; }
+  .feature-card { padding: 22px; border-radius: 20px; }
+  .topic-row { justify-content: flex-start; }
+  .account-row { gap: 6px; }
+  .consent { font-size: 13px; display: flex; align-items: flex-start; gap: 8px; min-height: 44px; }
+  .consent input { width: 18px; height: 18px; flex: none; margin-top: 2px; }
+}
+
+@media (max-width: 360px) {
+  .brand-text { font-size: 15px; }
+  .header-inner { gap: 6px; }
+  .nav-signin { padding: 8px 8px; font-size: 13px; }
+  .site-nav { padding: 4px 18px 14px; }
+  .footer-nav { grid-template-columns: 1fr; }
+  .pagination { flex-direction: column; align-items: flex-start; }
+  .account-row { flex-direction: column; align-items: flex-start; }
+  .auth-card { padding: 20px; }
+  .article-cta, .subscribe-band, .feature-card { padding: 18px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

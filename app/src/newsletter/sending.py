@@ -104,6 +104,7 @@ def _send_practice_now(
         issue,
         to_email=settings.owner_email,
         kind="practice",
+        share_status=row.get("status"),
     )
     _record_send(
         conn,
@@ -136,6 +137,7 @@ def _send_issue_row(settings: Settings, conn, row: dict) -> None:
         settings,
         issue,
         campaign_id=row["listmonk_campaign_id"],
+        status=row.get("status"),
     )
     # Persist the campaign ID before starting so a crash between start and the
     # status update cannot create a second campaign.
