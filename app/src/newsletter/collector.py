@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import feedparser
 import httpx
@@ -43,6 +44,13 @@ def _summary(entry: Any) -> str | None:
     return text[:600] or None
 
 
+def _feed_host(feed_url: str) -> str:
+    try:
+        return urlsplit(feed_url).hostname or "configured feed"
+    except ValueError:
+        return "configured feed"
+
+
 def collect() -> list[FeedResult]:
     """Fetch every configured feed and upsert new items."""
     settings = get_settings()
@@ -55,7 +63,7 @@ def collect() -> list[FeedResult]:
     with httpx.Client(
         timeout=30, follow_redirects=True, headers=headers
     ) as client:
-        for feed_url in settings.feed_urls:
+        for index, feed_url in enumerate(settings.feed_urls, start=1):
             try:
                 response = client.get(feed_url)
                 response.raise_for_status()
@@ -63,7 +71,12 @@ def collect() -> list[FeedResult]:
                 if parsed.bozo and not parsed.entries:
                     raise RuntimeError(f"Feed parse error: {parsed.bozo_exception}")
             except Exception as exc:  # one bad feed must not stop the others
-                log.warning("Feed failed: %s (%s)", feed_url, exc)
+                log.warning(
+                    "Feed %d (%s) failed (%s)",
+                    index,
+                    _feed_host(feed_url),
+                    type(exc).__name__,
+                )
                 results.append(FeedResult(feed_url, 0, str(exc)))
                 continue
 
@@ -104,6 +117,6 @@ def collect() -> list[FeedResult]:
                         )
                         inserted = cur.rowcount
             results.append(FeedResult(feed_url, inserted))
-            log.info("Feed %s: %s items", feed_url, inserted)
+            log.info("Feed %d (%s): %d new items", index, _feed_host(feed_url), inserted)
 
     return results

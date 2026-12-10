@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_FEEDS = ",".join(
@@ -32,8 +32,8 @@ class Settings(BaseSettings):
     from_name: str = "Vaishnavi Thekkekkara"
     from_email: str = "vaishnavi@aibrief.dev"
     tz: str = Field(
-    default="Asia/Kolkata",
-    validation_alias="NEWSLETTER_TZ",
+        default="Asia/Kolkata",
+        validation_alias=AliasChoices("NEWSLETTER_TZ", "TZ"),
     )
 
     database_url: str = "postgresql://newsletter_app:change-me@db:5432/newsletter"

@@ -37,6 +37,17 @@ class PipelineError(RuntimeError):
     pass
 
 
+class ExistingIssueError(PipelineError):
+    def __init__(self, issue_date: date, channel: str, status: str):
+        self.issue_date = issue_date
+        self.channel = channel
+        self.status = status
+        super().__init__(
+            f"An active {channel} issue already exists for {issue_date} "
+            f"(status={status})"
+        )
+
+
 @dataclass(frozen=True)
 class Candidate:
     id: int
@@ -197,7 +208,7 @@ def research_sources(
     with httpx.Client(
         timeout=30, follow_redirects=True, headers=headers
     ) as client:
-        for candidate in candidates:
+        for index, candidate in enumerate(candidates, start=1):
             try:
                 note = fetch_source(client, candidate, max_chars=max_chars)
             except Exception as exc:
@@ -212,7 +223,12 @@ def research_sources(
                     status_code=note.status_code,
                 )
             )
-            log.info("Researched %s (%s chars)", note.url, len(note.excerpt))
+            log.info(
+                "Researched source %d/%d (%d chars)",
+                index,
+                len(candidates),
+                len(note.excerpt),
+            )
     return notes, opened
 
 
@@ -413,6 +429,27 @@ def _channel(settings: Settings) -> str:
     return "practice" if settings.practice_mode else "live"
 
 
+def _active_issue(cur, issue_date: date) -> dict | None:
+    cur.execute(
+        """
+        SELECT channel::text AS channel, status::text AS status
+        FROM issues
+        WHERE issue_date = %s AND status <> 'discarded'
+        ORDER BY created_at
+        LIMIT 1
+        """,
+        (issue_date,),
+    )
+    return cur.fetchone()
+
+
+def find_existing_issue(issue_date: date) -> dict | None:
+    """Return a non-discarded issue for the date, regardless of channel."""
+    with connection("agent") as conn:
+        with conn.cursor() as cur:
+            return _active_issue(cur, issue_date)
+
+
 def save_draft(
     issue: Issue,
     notes: list[ResearchNote],
@@ -425,17 +462,15 @@ def save_draft(
     with connection("agent") as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
-                SELECT id FROM issues
-                WHERE issue_date = %s AND channel = %s AND status <> 'discarded'
-                """,
-                (issue.issue_date, _channel(settings)),
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"aibrief.daily.issue:{issue.issue_date.isoformat()}",),
             )
-            existing = cur.fetchone()
+            existing = _active_issue(cur, issue.issue_date)
             if existing:
-                raise PipelineError(
-                    f"An active {_channel(settings)} issue already exists for "
-                    f"{issue.issue_date} ({existing['id']})"
+                raise ExistingIssueError(
+                    issue.issue_date,
+                    existing["channel"],
+                    existing["status"],
                 )
 
             cur.execute(
@@ -495,6 +530,11 @@ def run_pipeline(issue_date: date | None = None) -> str:
     if day > local_now.date():
         raise PipelineError("Cannot draft an issue for a future date")
 
+    log.info("Draft pipeline started issue_date=%s timezone=%s", day, settings.tz)
+    existing = find_existing_issue(day)
+    if existing:
+        raise ExistingIssueError(day, existing["channel"], existing["status"])
+
     with connection("agent") as conn:
         candidates = load_candidates(conn, limit=settings.llm_pick_limit)
 
@@ -507,10 +547,14 @@ def run_pipeline(issue_date: date | None = None) -> str:
     )
     log.info("Picked %s stories", len(selected))
 
+    log.info("Research started sources=%d", len(selected))
     notes, opened = research_sources(
         selected, max_chars=settings.research_excerpt_chars
     )
+    log.info("Research completed sources=%d", len(notes))
+    log.info("Draft generation and validation started issue_date=%s", day)
     issue = generate_issue(llm, settings, day, notes)
+    log.info("Draft content generated and validated for %s", day)
 
     opened_errors = provenance_errors(issue, opened)
     if opened_errors:
@@ -534,4 +578,5 @@ def run_pipeline(issue_date: date | None = None) -> str:
     if link_errors:
         raise PipelineError("Link check failed: " + "; ".join(link_errors))
 
+    log.info("Persisting draft issue_date=%s", day)
     return save_draft(issue, notes, opened, settings)

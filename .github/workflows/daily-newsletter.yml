@@ -1,0 +1,101 @@
+name: Daily newsletter draft
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+      timezone: 'Europe/Berlin'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-newsletter
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONPATH: app/src
+      PYTHONUNBUFFERED: '1'
+      TZ: Europe/Berlin
+      NEWSLETTER_TZ: Europe/Berlin
+      SITE_URL: https://aibrief-ai-newsletter.vercel.app
+      PRACTICE_MODE: 'false'
+      ENABLE_SCHEDULER: 'false'
+      LLM_BASE_URL: https://api.groq.com/openai/v1
+      LLM_MODEL: openai/gpt-oss-120b
+      LLM_TIMEOUT_SECONDS: '180'
+      LLM_MAX_RETRIES: '3'
+      LLM_MAX_TOKENS: '3072'
+      LLM_PICK_LIMIT: '50'
+      LLM_CANDIDATE_SUMMARY_CHARS: '180'
+      RESEARCH_EXCERPT_CHARS: '2200'
+      FEEDS: https://openai.com/news/rss.xml,https://blog.google/technology/ai/rss/,https://huggingface.co/blog/feed.xml,https://simonwillison.net/atom/everything/,https://techcrunch.com/category/artificial-intelligence/feed/
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Check out trusted default branch
+        uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Reject a checked-in local environment file
+        run: test ! -e .env
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5.6.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: app/requirements.txt
+
+      - name: Install application dependencies
+        run: python -m pip install -r app/requirements.txt
+
+      - name: Determine Berlin issue date
+        id: berlin_date
+        run: |
+          python - <<'PY'
+          import os
+          from datetime import datetime
+
+          from newsletter.config import get_settings
+
+          settings = get_settings()
+          if settings.tz != "Europe/Berlin":
+              raise SystemExit("Newsletter timezone must be Europe/Berlin")
+          now = datetime.now(settings.tzinfo)
+          issue_date = now.date().isoformat()
+          print(f"Draft execution start (Europe/Berlin): {now.isoformat(timespec='seconds')}")
+          print(f"Berlin issue date: {issue_date}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"issue_date={issue_date}\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"Berlin issue date: **{issue_date}**\n\n")
+          PY
+
+      - name: Collect, research, and save draft
+        id: generate_draft
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AGENT_DATABASE_URL: ${{ secrets.AGENT_DATABASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          ISSUE_DATE: ${{ steps.berlin_date.outputs.issue_date }}
+        run: python -m newsletter.cli draft --date "$ISSUE_DATE"
+
+      - name: Write run summary
+        if: always()
+        env:
+          ISSUE_DATE: ${{ steps.berlin_date.outputs.issue_date }}
+          DRAFT_OUTCOME: ${{ steps.generate_draft.outcome }}
+        run: |
+          {
+            echo "### Daily newsletter draft"
+            echo "- Berlin issue date: ${ISSUE_DATE:-not determined}"
+            echo "- Draft step: ${DRAFT_OUTCOME:-not run}"
+            echo "- Approval and sending remain manual."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -434,21 +434,93 @@ docker compose exec app python -m newsletter.cli collect
 docker compose exec app python -m newsletter.cli send
 ```
 
-## 5. Schedule
+## 5. Daily draft automation
 
-The in-app scheduler uses `Asia/Kolkata` (override with `TZ`):
+The [daily-newsletter workflow](.github/workflows/daily-newsletter.yml) runs
+every day, including weekends, at **06:00 Europe/Berlin**. GitHub's
+timezone-aware schedule follows CET/CEST daylight-saving changes. The workflow
+uses a GitHub-hosted Ubuntu runner and the same Python 3.12 application
+dependencies. A separate date step uses the application's `ZoneInfo` setting
+and passes the resulting Berlin calendar date explicitly to the CLI.
 
-| Time | Job |
+The workflow runs only `python -m newsletter.cli draft --date ...`. That
+command collects configured feeds, researches selected source pages, generates
+and validates an issue, and stores it in Neon for the existing `/review`
+dashboard. Draft status is not approval or publication: a human still reviews,
+approves, and starts every send. `PRACTICE_MODE=false` selects the `live`
+channel for the draft, but does not enable sending. The workflow does not start
+APScheduler, call Listmonk, or receive any SMTP, Listmonk, messenger, session,
+or review credentials.
+
+### GitHub Actions configuration
+
+Add these repository **Actions secrets** before enabling/running the workflow:
+
+| Secret | Value |
 | --- | --- |
-| Every 2 hours | Collect feeds |
-| 05:30 | Pick, research, write, critique, check, save draft |
-| Every 5 minutes | Retry approved issues whose last send failed (a fresh approval waits for the Send button) |
-| 03:15 | Delete sign-up abuse hashes older than 90 days |
+| `DATABASE_URL` | Existing pooled Neon connection for the restricted `newsletter_app` role |
+| `AGENT_DATABASE_URL` | Existing direct Neon connection for the restricted `newsletter_agent` role |
+| `LLM_API_KEY` | Groq API key used by the production model |
 
-Drafts never expire. You can review, approve, and send at any time.
+No Actions variables are required. The workflow explicitly sets the supplied
+production site URL, Groq base URL and `openai/gpt-oss-120b` model, plus
+`TZ=Europe/Berlin`, `NEWSLETTER_TZ=Europe/Berlin`, `PRACTICE_MODE=false`, and
+`ENABLE_SCHEDULER=false`. The documented feeds, 180-second timeout, three
+retries, 3072-token limit, and Groq candidate/research limits (50 candidates,
+180-character summaries, 2200-character excerpts) are also set explicitly.
+If the working Vercel deployment uses different feed or model tuning values,
+reconcile those non-secret values in the workflow before enabling it. The
+workflow never reads or uploads `.env`.
 
-The app must run as a single Uvicorn worker. Do not scale `app` to multiple
-replicas without moving the scheduler to a single dedicated process.
+To run it manually, open **GitHub → Actions → Daily newsletter draft →
+Run workflow**, choose the trusted `main` branch, then inspect the run logs and
+summary. Scheduled and manual runs share a non-cancelling concurrency group.
+The checkout credential is not persisted, and the workflow token has only
+`contents: read`. There are no push or pull-request triggers; the job also
+refuses to run from a branch other than `main`.
+
+### Duplicate and retry behavior
+
+Before collecting feeds, the CLI checks for any non-discarded issue on the
+requested calendar date. Existing drafts, approvals, and sent issues are left
+untouched and produce a clearly logged successful no-op. At save time, a
+PostgreSQL transaction-scoped advisory lock serializes generation for that
+date across both channels; the existing partial unique index remains a second
+guard for active issues within each channel. This needs no migration.
+
+A failure before persistence leaves no issue and can be retried. If a run
+finishes the database transaction but loses its runner before reporting
+success, the retry detects and preserves the saved issue. A manually discarded
+issue does not block a replacement, consistent with the existing database
+index.
+
+### Troubleshooting, cost, and disabling
+
+- The job summary includes the Berlin date and draft-step outcome. A failed
+  collection/database/LLM/research/persistence stage exits non-zero; inspect
+  the sanitized stage and error type in the step log. The CLI redacts database
+  URLs, API keys, auth values, HTTP URLs, and email addresses from its failure
+  detail. GitHub provides its normal failed-workflow notification.
+- An “existing issue” no-op is expected when a draft or any other active issue
+  already exists for that date. Review that issue in `/review`; the automation
+  will not replace it.
+- If initialization fails, verify all three secrets are configured and use the
+  existing `newsletter_app` pooled and `newsletter_agent` direct Neon
+  connections. The workflow applies no migrations.
+- To disable future runs, disable **Daily newsletter draft** in the repository
+  Actions settings or remove its workflow file. No production service setting
+  needs to change. To re-enable, restore the workflow on `main`.
+- One daily run with the 30-minute job cap uses at most 900 runner-minutes in a
+  30-day month (930 in a 31-day month); actual duration is expected to be much
+  lower and should be measured from Actions usage. This repository is currently
+  public, so standard GitHub-hosted Ubuntu runner usage is free. Recheck the
+  repository's **Actions → Usage** page if visibility or GitHub's plan changes.
+  The workflow adds no paid monitoring or hosting service.
+
+The in-app APScheduler is a separate optional feature. It remains disabled for
+the production deployment (`ENABLE_SCHEDULER=false`); do not enable it alongside
+the GitHub workflow. Local deployments can still use the scheduler settings
+`PIPELINE_HOUR`, `PIPELINE_MINUTE`, and `TZ`.
 
 ### Do not use Playwright to send email
 
@@ -491,7 +563,9 @@ route rendering, the MCP bearer gate, the reader sign-in flow, the custom
 messenger (auth, payload validation, sender pinning, recipient eligibility,
 duplicate requests, SMTP failures, partial failures), campaign messenger
 selection, delivery-status reconciliation, and the app-sent double opt-in
-confirmation. The current suite has 109 tests.
+confirmation. Draft automation tests also cover draft-only execution, duplicate
+preservation, timezone/DST handling, retry safety, workflow policy, and
+sanitized failure logging.
 
 ## Security notes
 
